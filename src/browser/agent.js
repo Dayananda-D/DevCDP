@@ -615,7 +615,7 @@ function buildChrome() {
       '<div class="toasts" id="toasts"></div>' +
       '<div class="panel" id="panel"><div class="q" id="q"></div><div class="btn" id="btn">I\\u2019ve done it \\u2713</div></div>' +
     '</div>' +
-    '<aside class="activity-panel" id="activity-panel" aria-label="DevCDP session activity"><header class="activity-head"><div class="activity-headbar"><button class="activity-toggle" id="activity-toggle" aria-label="Collapse DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5 10.75 8l-4.5 4.5"/></svg></button><span class="activity-name">DevCDP</span><span class="activity-chip" id="activity-session"></span><span class="activity-status" id="activity-status">Working</span></div><div class="activity-caller"><div class="activity-client" id="activity-client"></div><div class="activity-topic" id="activity-topic"></div><div class="activity-id" id="activity-id"></div></div></header><div class="activity-body" id="activity-body"><section class="activity-section"><h3 class="activity-label">Goal</h3><p class="activity-goal" id="activity-goal"></p><p class="activity-expect" id="activity-expect"><b>Expect</b> <span></span></p></section><section class="activity-section"><div class="activity-planhead"><h3 class="activity-label">Plan</h3><span class="activity-value" id="activity-count"></span></div><div class="activity-progress" id="activity-progress"></div><ol class="activity-steps" id="activity-steps"></ol></section><section class="activity-section"><h3 class="activity-label">Tools used</h3><ul class="activity-tools" id="activity-tools"></ul></section></div><footer class="activity-foot"><span style="display:flex;align-items:center;gap:4px"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5" r="2.5"/><path d="M2.5 14c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/></svg>Take control · Ctrl+Shift+D</span><span style="display:flex;align-items:center;gap:4px"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5"/><line x1="10.5" y1="1.5" x2="10.5" y2="14.5"/></svg>Toggle panel · Ctrl+Alt+P</span></footer><div class="activity-resize" id="activity-resize" title="Drag left edge to resize width"></div><div class="activity-resize-bottom" id="activity-resize-bottom" title="Drag bottom edge to resize height"></div></aside>' +
+    '<aside class="activity-panel" id="activity-panel" aria-label="DevCDP session activity"><header class="activity-head"><div class="activity-headbar"><button class="activity-toggle" id="activity-toggle" aria-label="Hide DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></svg></button><span class="activity-name">DevCDP</span><span class="activity-chip" id="activity-session"></span><span class="activity-status" id="activity-status">Working</span></div><div class="activity-caller"><div class="activity-client" id="activity-client"></div><div class="activity-topic" id="activity-topic"></div><div class="activity-id" id="activity-id"></div></div></header><div class="activity-body" id="activity-body"><section class="activity-section"><h3 class="activity-label">Goal</h3><p class="activity-goal" id="activity-goal"></p><p class="activity-expect" id="activity-expect"><b>Expect</b> <span></span></p></section><section class="activity-section"><div class="activity-planhead"><h3 class="activity-label">Plan</h3><span class="activity-value" id="activity-count"></span></div><div class="activity-progress" id="activity-progress"></div><ol class="activity-steps" id="activity-steps"></ol></section><section class="activity-section"><h3 class="activity-label">Tools used</h3><ul class="activity-tools" id="activity-tools"></ul></section></div><footer class="activity-foot"><span style="display:flex;align-items:center;gap:4px"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5" r="2.5"/><path d="M2.5 14c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/></svg>Take control · Ctrl+Shift+D</span><span style="display:flex;align-items:center;gap:4px"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5"/><line x1="10.5" y1="1.5" x2="10.5" y2="14.5"/></svg>Toggle panel · Ctrl+Alt+P</span></footer><div class="activity-resize" id="activity-resize" title="Drag left edge to resize width"></div><div class="activity-resize-bottom" id="activity-resize-bottom" title="Drag bottom edge to resize height"></div></aside>' +
     '<div class="cur" id="cur"></div>' +
     '<div class="tip" id="tip"></div>';
 
@@ -957,10 +957,8 @@ function mountChrome() {
       e.stopPropagation();
       var p = part("activity-panel");
       if (!p) return;
-      var collapsed = p.classList.toggle("collapsed");
-      toggle.innerHTML = chevronSvg(collapsed ? "right" : "left");
-      toggle.setAttribute("aria-label", collapsed ? "Expand DevCDP panel" : "Collapse DevCDP panel");
-      try { localStorage.setItem(PANEL_KEY + (CFG.sessionId || "default"), collapsed ? "1" : "0"); } catch (_) {}
+      var hidden = p.classList.toggle("hidden");
+      try { localStorage.setItem(panelStorageKey(PANEL_VIS_KEY), hidden ? "0" : "1"); } catch (_) {}
     }, true);
   }
   var activityPanel = part("activity-panel");
@@ -980,13 +978,6 @@ function mountChrome() {
   if (callerId) callerId.textContent = CFG.callerId || CFG.sessionId || "session id unavailable";
   if (activityPanel && !activityPanel.__restored) {
     activityPanel.__restored = true;
-    var collapsed = false;
-    try { collapsed = localStorage.getItem(PANEL_KEY + (CFG.sessionId || "default")) === "1"; } catch (_) {}
-    activityPanel.classList.toggle("collapsed", collapsed);
-    if (toggle) {
-      toggle.innerHTML = chevronSvg(collapsed ? "right" : "left");
-      toggle.setAttribute("aria-label", collapsed ? "Expand DevCDP panel" : "Collapse DevCDP panel");
-    }
     var visible = true;
     try { visible = localStorage.getItem(panelStorageKey(PANEL_VIS_KEY)) !== "0"; } catch (_) {}
     activityPanel.classList.toggle("hidden", !visible);
@@ -1196,7 +1187,7 @@ S.isCollapsed = function () {
   var box = part("toasts"), p = part("panel");
   var noToasts = !box || box.children.length === 0;
   var side = part("activity-panel");
-  return !!(noToasts && p && !p.classList.contains("show") && side && side.classList.contains("collapsed"));
+  return !!(noToasts && p && !p.classList.contains("show") && side && side.classList.contains("hidden"));
 };
 
 S.collapse = function () {
@@ -1205,11 +1196,9 @@ S.collapse = function () {
     clearToasts();
     var c = part("chip"); if (c) c.classList.add("dim");
     var side = part("activity-panel");
-    var toggle = part("activity-toggle");
-    if (side && !side.classList.contains("collapsed")) {
-      side.classList.add("collapsed");
-      if (toggle) { toggle.textContent = "+"; toggle.setAttribute("aria-label", "Expand DevCDP panel"); }
-      try { localStorage.setItem(PANEL_KEY + (CFG.sessionId || "default"), "1"); } catch (_) {}
+    if (side && !side.classList.contains("hidden")) {
+      side.classList.add("hidden");
+      try { localStorage.setItem(panelStorageKey(PANEL_VIS_KEY), "0"); } catch (_) {}
     }
   });
   return true;
@@ -1225,7 +1214,7 @@ S.footprint = function () {
     if (id === "panel" && !el.classList.contains("show")) return;
     var r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return;
-    if (id === "activity-panel" && el.classList.contains("collapsed")) return;
+    if (id === "activity-panel" && el.classList.contains("hidden")) return;
     var entry = { part: id === "toasts" ? "toast" : id,
       w: Math.round(r.width), h: Math.round(r.height), area: Math.round(r.width * r.height) };
     if (id === "toasts") entry.messages = el.children.length;
