@@ -958,7 +958,7 @@ function mountChrome() {
       var p = part("activity-panel");
       if (!p) return;
       var collapsed = p.classList.toggle("collapsed");
-      toggle.innerHTML = chevronSvg(collapsed ? "left" : "right");
+      toggle.innerHTML = chevronSvg(collapsed ? "right" : "left");
       toggle.setAttribute("aria-label", collapsed ? "Expand DevCDP panel" : "Collapse DevCDP panel");
       try { localStorage.setItem(PANEL_KEY + (CFG.sessionId || "default"), collapsed ? "1" : "0"); } catch (_) {}
     }, true);
@@ -984,7 +984,7 @@ function mountChrome() {
     try { collapsed = localStorage.getItem(PANEL_KEY + (CFG.sessionId || "default")) === "1"; } catch (_) {}
     activityPanel.classList.toggle("collapsed", collapsed);
     if (toggle) {
-      toggle.innerHTML = chevronSvg(collapsed ? "left" : "right");
+      toggle.innerHTML = chevronSvg(collapsed ? "right" : "left");
       toggle.setAttribute("aria-label", collapsed ? "Expand DevCDP panel" : "Collapse DevCDP panel");
     }
     var visible = true;
