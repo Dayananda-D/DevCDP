@@ -959,6 +959,9 @@ function mountChrome() {
       if (!p) return;
       var hidden = p.classList.toggle("hidden");
       try { localStorage.setItem(panelStorageKey(PANEL_VIS_KEY), hidden ? "0" : "1"); } catch (_) {}
+      // After hiding, the clicked button is display:none and focus is lost to the browser
+      // chrome — which breaks keyboard shortcuts like Ctrl+Alt+P. Restore focus to the page.
+      if (hidden) try { document.body.tabIndex = -1; document.body.focus(); document.body.removeAttribute("tabindex"); } catch (_) {}
     }, true);
   }
   var activityPanel = part("activity-panel");
