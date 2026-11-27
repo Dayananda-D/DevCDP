@@ -61,10 +61,16 @@ defineTool({
   },
   async handler(args, ctx) {
     if (!String(args.session_name || "").trim()) fail(CODES.BAD_ARGS, "session_name was empty.", "Provide your conversation title.");
+    // Treat session_identify as starting a fresh context: clear any stale plan and
+    // expectation from a previous task so the panel doesn't show outdated information.
     ctx.session.active = true;
     ctx.session.sessionName = args.session_name.trim();
-    if (args.session_topic) ctx.session.topic = args.session_topic;
-    if (args.goal)          ctx.session.goal  = args.goal;
+    ctx.session.topic       = args.session_topic || null;
+    ctx.session.goal        = args.goal || null;
+    ctx.session.expectation = null;
+    ctx.session.steps       = [];
+    ctx.session.currentStepIdx = -1;
+    ctx.session.pendingAsk  = null;
     ctx.recordActivity("session_identify", { name: args.session_name, topic: args.session_topic });
     await ctx.conn.setBadge(`${args.session_name}`.slice(0, 90), null);
     return { identified: true, session_name: ctx.session.sessionName };
