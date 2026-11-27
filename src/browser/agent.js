@@ -1036,8 +1036,13 @@ function renderPanel(data) {
   var topic = part("activity-topic"); if (topic) topic.textContent = data.topic || data.clientName || CFG.callerName || "AI client";
   var client = part("activity-client"); if (client) client.textContent = data.clientName || CFG.callerName || "AI client";
   var id = part("activity-id"); if (id) id.textContent = data.clientId || CFG.callerId || CFG.sessionId || "session id unavailable";
-  var goal = part("activity-goal"); if (goal) goal.textContent = data.goal || "No goal has been set yet.";
-  var expect = part("activity-expect"); if (expect) expect.querySelector("span").textContent = data.expectation || "Watching the browser for the next confirmed state.";
+  var goal = part("activity-goal");
+  if (goal) { goal.textContent = data.goal || ""; goal.style.display = data.goal ? "" : "none"; }
+  var expect = part("activity-expect");
+  if (expect) {
+    if (data.expectation) { expect.querySelector("span").textContent = data.expectation; expect.style.display = ""; }
+    else { expect.style.display = "none"; }
+  }
   var steps = Array.isArray(data.steps) ? data.steps : [];
   var done = steps.filter(function (x) { return x && x.status === "done"; }).length;
   var current = steps.findIndex(function (x) { return x && x.status !== "done" && x.status !== "blocked"; });
