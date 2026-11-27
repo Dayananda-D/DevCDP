@@ -76,11 +76,9 @@ defineTool({
       ...(launched || escalated ? { launchedBrowser: launched || ctx.conn.launchedBrowser } : {}),
       ...(escalated ? { note: `Every tab on port ${args.port} was claimed, so this session launched its own browser on `
                             + `port ${ctx.conn.port}.` } : {}),
-      next: "Call session_start NOW to populate the DevCDP activity panel the user is watching. "
-        + "Provide: session_name (this conversation's title), session_topic (what you are debugging in one sentence), "
-        + "goal (what you aim to find or fix), expectation (what you expect to discover), "
-        + "and steps (your ordered investigation plan). "
-        + "After that: source_search to find the code, debugger_set_breakpoint, trigger it, debugger_get_capture.",
+      next: "Call session_identify NOW with your conversation title (session_name) and goal — no steps required. "
+        + "This fills the DevCDP activity panel the user is watching. "
+        + "Then continue your work. Call session_start later when you have an ordered investigation plan with steps.",
     };
   },
 });

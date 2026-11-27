@@ -2,7 +2,7 @@
 
 **Generated from the tool registry — do not edit by hand.** Run `npm run docs` after changing a tool.
 
-81 tools. Every one is callable by name over MCP; the arguments below are exactly what the
+82 tools. Every one is callable by name over MCP; the arguments below are exactly what the
 server validates, with the defaults it applies.
 Every tool also accepts optional coordination metadata: `agent_id`, `request_id`, and `lease_id`; these are omitted from individual schemas to keep the tool surface compact.
 
@@ -22,6 +22,7 @@ Every tool also accepts optional coordination metadata: `agent_id`, `request_id`
 - [Session bookkeeping](#session-bookkeeping)
 - [Multi-agent coordination](#multi-agent-coordination)
 - [Learned memory](#learned-memory)
+- [Other](#other)
 
 ## Getting oriented
 
@@ -1127,6 +1128,20 @@ Arguments:
   - `path` · *string* · **required** — Full path to the old memorymanagement.md.
 
 *Changes only DevCDP state; works without an attached tab.*
+
+## Other
+
+### `session_identify`
+
+Set the conversation identity in the DevCDP activity panel immediately — no plan or steps required. Call this right after devtools_connect so the user can see who is driving their browser. Use session_start later when you have a full investigation plan.
+
+Arguments:
+
+  - `session_name` · *string* · **required** — Your conversation or session title, e.g. 'Forked Mru build'. Shown as the client name in the panel.
+  - `session_topic` · *string* — One sentence describing what you are doing, e.g. 'Create a new item in maximised view'.
+  - `goal` · *string* — What you aim to accomplish.
+
+*Changes only DevCDP state.*
 
 ---
 

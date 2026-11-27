@@ -50,8 +50,9 @@ function syncSessionPanel(ctx) {
 }
 
 function isPanelTool(name) {
-  return name === "notify_user" || name === "session_start" || name === "session_step_done"
-    || name === "session_step_failed" || name === "session_ask_user" || name === "session_end";
+  return name === "notify_user" || name === "session_identify" || name === "session_start"
+    || name === "session_step_done" || name === "session_step_failed"
+    || name === "session_ask_user" || name === "session_end";
 }
 import {
   listTools, getTool, resolveArgs, shape, capResponse, assertRegistryHealthy,
