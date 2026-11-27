@@ -761,7 +761,7 @@ export class Connection {
       activityPanel: ctx.cfg.activityPanel,
       activityPanelOpacity: ctx.cfg.activityPanelOpacity,
       activityPanelMaxEntries: ctx.cfg.activityPanelMaxEntries,
-      callerName: ctx.caller?.name || "",
+      callerName: ctx.caller?.displayName || ctx.caller?.name || "",
       callerId: ctx.caller?.id || "",
       callerTopic: ctx.caller?.topic || "",
       captureValues: ctx.cfg.captureInputValues,

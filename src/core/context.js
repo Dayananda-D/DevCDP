@@ -23,7 +23,9 @@ export function createContext(overrides = {}) {
     startedAt: new Date().toISOString(),
     caller: {
       name: overrides.callerName || "",
+      displayName: overrides.callerDisplayName || "",
       id: overrides.callerId || "",
+      version: overrides.callerVersion || "",
       topic: overrides.callerTopic || "",
     },
 
@@ -128,9 +130,11 @@ export function createContext(overrides = {}) {
     return {
       sessionId: ctx.sessionId,
       sessionNumber: ctx.registry.sessionNumber || null,
-      clientName: s.sessionName || ctx.caller.name || "MCP client",
-      clientId: s.sessionId || ctx.caller.id || ctx.sessionId,
-      topic: s.topic || ctx.caller.topic || ctx.caller.name || "MCP debugging session",
+      // Prefer conversation-level metadata the AI provides via session_start.
+      // Fall back to the AI client's display name, never the raw MCP name or version.
+      clientName: s.sessionName || ctx.caller.displayName || ctx.caller.name || "AI client",
+      clientId: s.sessionId || ctx.sessionId,
+      topic: s.topic || ctx.caller.displayName || ctx.caller.name || null,
       goal: s.goal || null,
       expectation: s.pendingAsk?.instruction || s.expectation || null,
       status: s.pendingAsk ? "ask" : (steps.some(step => step.status === "blocked") ? "err"

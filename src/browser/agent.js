@@ -234,9 +234,9 @@ if (!S.installed.listeners) {
     // A way for the user to say "I'm driving" without any on-screen control, so
     // nothing extra is drawn over the app and nothing can eat a click.
     document.addEventListener("keydown", function (e) {
-      if (!e.ctrlKey || !e.shiftKey) return;
+      if (!e.ctrlKey) return;
       var k = (e.key || "").toLowerCase();
-      if (k === "d") {                       // Ctrl+Shift+D — take/hand back control
+      if (k === "d" && e.shiftKey && !e.altKey) { // Ctrl+Shift+D — take/hand back control
         S.userHasControl = !S.userHasControl;
         send("user_takeover", { active: S.userHasControl });
         S.setStatus(S.userHasControl ? "you have control — DevCDP is watching" : "control handed back", S.userHasControl ? "ask" : null);
@@ -951,7 +951,7 @@ function mountChrome() {
   var sessionChip = part("activity-session");
   if (sessionChip) sessionChip.textContent = "session " + String(CFG.sessionNumber || "?");
   var client = part("activity-client");
-  if (client) client.textContent = CFG.callerName || "MCP client";
+  if (client) client.textContent = CFG.callerName || "AI client";
   var callerId = part("activity-id");
   if (callerId) callerId.textContent = CFG.callerId || CFG.sessionId || "session id unavailable";
   if (activityPanel && !activityPanel.__restored) {
@@ -1033,8 +1033,8 @@ function renderPanel(data) {
   if (CFG.activityPanel === false) return false;
   mountChrome();
   data = data || {};
-  var topic = part("activity-topic"); if (topic) topic.textContent = data.topic || "MCP debugging session";
-  var client = part("activity-client"); if (client) client.textContent = data.clientName || CFG.callerName || "MCP client";
+  var topic = part("activity-topic"); if (topic) topic.textContent = data.topic || data.clientName || CFG.callerName || "AI client";
+  var client = part("activity-client"); if (client) client.textContent = data.clientName || CFG.callerName || "AI client";
   var id = part("activity-id"); if (id) id.textContent = data.clientId || CFG.callerId || CFG.sessionId || "session id unavailable";
   var goal = part("activity-goal"); if (goal) goal.textContent = data.goal || "No goal has been set yet.";
   var expect = part("activity-expect"); if (expect) expect.querySelector("span").textContent = data.expectation || "Watching the browser for the next confirmed state.";

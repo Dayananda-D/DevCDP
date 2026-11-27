@@ -97,9 +97,16 @@ export function createServer(overrides = {}) {
     try {
       const version = server.getClientVersion?.();
       if (version) {
-        ctx.caller.name = ctx.caller.name || version.name || "";
-        ctx.caller.id = ctx.caller.id || version.version || "";
-        ctx.caller.topic = ctx.caller.topic || version.name || "";
+        const rawName = version.name || "";
+        ctx.caller.name = ctx.caller.name || rawName;
+        // "claude-code" → "Claude Code" for display
+        if (!ctx.caller.displayName) {
+          ctx.caller.displayName = rawName.replace(/[-_]/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+        }
+        ctx.caller.version = ctx.caller.version || version.version || "";
+        // Never use version.version as the caller ID — that is a software version, not a session identifier.
+        // Let clientId fall back to the internal DevCDP sessionId until the AI provides one via session_start.
+        ctx.caller.topic = ctx.caller.topic || ctx.caller.displayName;
       }
       const tool = getTool(name);
       if (!tool) {
@@ -143,7 +150,8 @@ export function createServer(overrides = {}) {
         const payload = capResponse(shape(tool, result, args), ctx.cfg.maxResponseBytes, name);
         annotateResponse(payload, ctx, { reconnect, retried });
         ctx.conn.addActivity?.("done", `${name} completed`, `${Date.now() - started}ms`)?.catch?.(() => {});
-        if (ctx.session.active || isPanelTool(name)) {
+        const panelActive = ctx.conn?.targetId || ctx.session.active || isPanelTool(name);
+        if (panelActive) {
           ctx.session.tools ||= [];
           if (!ctx.session.tools.includes(name)) ctx.session.tools.push(name);
           await syncSessionPanel(ctx);
@@ -160,7 +168,7 @@ export function createServer(overrides = {}) {
       const result = toErrorResult(err);
       // A failure the user cannot see looks exactly like a step still running.
       narrateFailure(ctx, name, err);
-      if (ctx.session.active || isPanelTool(name)) {
+      if (ctx.conn?.targetId || ctx.session.active || isPanelTool(name)) {
         ctx.session.tools ||= [];
         if (!ctx.session.tools.includes(name)) ctx.session.tools.push(name);
         await syncSessionPanel(ctx);
