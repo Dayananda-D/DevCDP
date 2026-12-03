@@ -1,6 +1,6 @@
 // ─── Connection tools ────────────────────────────────────────────────────────
 
-import { defineTool } from "../core/tools.js";
+import { defineTool, listTools } from "../core/tools.js";
 import { listPageTargets, probeVisibility } from "../cdp/targets.js";
 import { liveClaims, liveBrowsers, portsInUse } from "../cdp/registry.js";
 import { launchChrome, findFreePort, findExtensionCapableChrome } from "../cdp/launch.js";
@@ -27,7 +27,9 @@ defineTool({
   description:
     "Attach to a Chrome tab over the DevTools Protocol and start observing it (console, network, DOM, debugger). "
     + "Claims the tab so no other DevCDP session can drive it, marks it visibly in the browser, and reports what "
-    + "was loaded before we attached. Call this once at the start of a debugging session.",
+    + "was loaded before we attached. Call this once at the start of a debugging session. "
+    + "ALWAYS pass session_name (your conversation title, e.g. 'Fix login bug') and goal (what the user asked you to do) "
+    + "so the activity panel shows the right context immediately — the user is watching it.",
   needsClient: false,
   args: {
     host:   { type: "string",  description: "Chrome host.", default: "localhost" },
@@ -43,6 +45,14 @@ defineTool({
     window: { type: "string", description:
       "'new' gives this session its own browser window — the fallback when Chrome tab groups are unavailable.",
       enum: ["current", "new"], default: "current" },
+    session_name: { type: "string", description:
+      "REQUIRED in practice: your conversation or session title (e.g. 'Fix login bug'). "
+      + "Shown as the session name in the activity panel the user is watching. Always pass this." },
+    session_topic: { type: "string", description:
+      "One sentence describing what you are doing right now. Shown below the session name." },
+    goal: { type: "string", description:
+      "REQUIRED in practice: what the user asked you to do, verbatim or summarised. "
+      + "Shown in the Goal section of the panel. Always pass this." },
   },
   async handler(args, ctx) {
     let { host, port } = args;
@@ -65,19 +75,16 @@ defineTool({
       newWindow: args.window === "new",
     });
 
-    // Reset session state on every new connection so the panel starts clean.
-    // Caller identity (name, displayName, topic) is preserved — it comes from the MCP
-    // client and doesn't change between tabs. Everything task-specific is cleared.
-    ctx.session.active = false;
-    ctx.session.goal = null;
-    ctx.session.expectation = null;
-    ctx.session.topic = null;
-    ctx.session.sessionName = null;
-    ctx.session.sessionId = null;
-    ctx.session.steps = [];
-    ctx.session.currentStepIdx = -1;
-    ctx.session.pendingAsk = null;
-    ctx.session.tools = [];
+    // Reset session and pre-populate the panel in one pass. Caller identity is
+    // preserved — it comes from the MCP client and doesn't change between tabs.
+    Object.assign(ctx.session, {
+      active: true,
+      sessionName: args.session_name?.trim() || ctx.caller.displayName || ctx.caller.name || null,
+      topic:       args.session_topic?.trim() || ctx.caller.topic || ctx.caller.displayName || null,
+      goal:        args.goal?.trim() || (info.title ? `Connected to: ${info.title}` : (info.url ? `Connected to: ${info.url}` : null)),
+      expectation: null, sessionId: null, steps: [], currentStepIdx: -1, pendingAsk: null, tools: [],
+    });
+    await ctx.conn.setBadge(ctx.session.sessionName || "DevCDP", null).catch(() => {});
 
     // attach() escalates on its own when every tab is claimed, and rung 2 of that
     // ladder launches a browser — so the browser we end up in is not necessarily the
@@ -90,7 +97,9 @@ defineTool({
       ...(launched || escalated ? { launchedBrowser: launched || ctx.conn.launchedBrowser } : {}),
       ...(escalated ? { note: `Every tab on port ${args.port} was claimed, so this session launched its own browser on `
                             + `port ${ctx.conn.port}.` } : {}),
-      next: "Call session_identify NOW with your conversation title (session_name) and goal — no steps required. "
+      next: (args.session_name && args.goal)
+        ? "Panel is populated. Call session_start when you have an ordered investigation plan with steps."
+        : "Call session_identify NOW with your conversation title (session_name) and goal — no steps required. "
         + "This fills the DevCDP activity panel the user is watching. "
         + "Then continue your work. Call session_start later when you have an ordered investigation plan with steps.",
     };
@@ -398,6 +407,160 @@ defineTool({
       reloaded: true,
       bypassedCache: args.bypass_cache,
       note: "Console and network buffers were cleared so what you read next belongs to this load.",
+    };
+  },
+});
+
+// ─── Workflow guide ───────────────────────────────────────────────────────────
+
+defineTool({
+  name: "workflow_guide",
+  readOnly: true,
+  description:
+    "How to use DevCDP effectively: the observe/act division of labour, the fastest path from a bug report to an exact "
+    + "line, and the traps worth knowing. Call it once at the start of a debugging session.",
+  needsClient: false,
+  async handler(_args, ctx) {
+    return {
+      principle: "DevCDP observes and drives the debugger. It does not click — use your host's automation tool for that.",
+
+      fastPath: [
+        "devtools_connect",
+        "source_search('<function or message>') to locate the code",
+        "debugger_set_breakpoint(url, line) — check bound:true",
+        "trigger the action",
+        "debugger_get_capture — scope, console and network in one call",
+        "report the observed value and line, not a hypothesis",
+      ],
+
+      traps: [
+        "Console and network start at attach. For anything earlier: page_reload, or reproduce it.",
+        "An unbound breakpoint never fires — check bound in the reply.",
+        "A capture stays readable after resume; check live before treating it as current.",
+        "Selector found nothing? The content may be in an iframe: dom_query(frame:'all').",
+        "Page stopped answering? Its main thread is blocked — page_interrupt, not reload.",
+      ],
+
+      whenStuck: [
+        "memory_get('<what failed>') — a previous session may have solved this already",
+        "session_ask_user(instruction) — shows the request on the page with a confirmation button",
+        "session_get_user_actions() — read what the user did, whether or not you asked",
+        "memory_record(...) after any human-assisted recovery, so it is not needed twice",
+      ],
+
+      workingWithTheUser: [
+        "The user may act at any time; it is recorded whether or not you asked. Read it with session_get_user_actions.",
+        "For a step you cannot do, session_ask_user shows the request on the page with a confirmation button.",
+        "Ctrl+Shift+D lets the user take control and starts capturing the values they type.",
+        "After they help: session_get_state to see what changed, then memory_record.",
+      ],
+
+      understandingAnUnfamiliarApp: [
+        "app_discover — frameworks, routing, buttons, fields, grids, tabs, with working selectors",
+        "api_discover — the backend surface from real traffic, plus an OpenAPI spec if published",
+        "docs_outline / docs_search — the project's own documentation for domain vocabulary",
+      ],
+
+      multiSession: "Each session claims its own tab. sessions_list shows who holds what; "
+        + "devtools_connect(browser:'new') gives you a separate browser.",
+
+      etiquette: [
+        "notify_user before anything slow — the only channel the human sees.",
+        "devtools_disconnect when done: resumes the page, clears breakpoints, releases the tab.",
+      ],
+
+      toolCount: listTools().length,
+    };
+  },
+});
+
+// ─── Triage ───────────────────────────────────────────────────────────────────
+
+function recentConsoleErrors(ctx) {
+  return ctx.consoleBuf().all()
+    .filter(e => e.source !== "devcdp-agent" && (e.level === "error" || e.level === "uncaughtException"))
+    .slice(-5)
+    .map(e => ({ level: e.level, text: String(e.text || e.message || "").slice(0, 240), url: e.url || undefined, line: e.line ?? undefined }));
+}
+
+function failedRequests(ctx) {
+  return ctx.network.all()
+    .filter(r => r.error || (r.status != null && r.status >= 400))
+    .slice(-5)
+    .map(r => ({ method: r.method, url: String(r.url || "").slice(0, 300), status: r.status ?? undefined, error: r.error || undefined }));
+}
+
+defineTool({
+  name: "devcdp_triage",
+  readOnly: true,
+  description:
+    "Return a compact, low-token diagnosis of the attached page and the next best debugging action. "
+    + "Use this first after connecting or after a reproduction instead of calling status, console and network tools separately. "
+    + "It never includes full logs, DOM, headers, or response bodies; use the suggested follow-up tool for detail.",
+  args: {
+    include_recent: { type: "boolean", description: "Include up to five recent app console errors and failed requests.", default: true },
+  },
+  async handler(args, ctx) {
+    const conn = ctx.conn;
+    let page = {}, pageResponsive = true;
+    try {
+      const probe = await conn.eval(
+        "JSON.stringify({url:location.href,title:document.title,readyState:document.readyState})",
+        { timeoutMs: 1500, recover: false, label: "triage probe" },
+      );
+      page = JSON.parse(probe?.result?.value || "{}");
+    } catch (_) { pageResponsive = false; }
+
+    const allConsoleErrors = recentConsoleErrors(ctx);
+    const allFailedRequests = failedRequests(ctx);
+    const unbound = [...ctx.desired.breakpoints.values()].filter(b => !b.bound).length;
+    const findings = [], nextActions = [];
+
+    if (!pageResponsive) {
+      findings.push({ severity: "critical", code: "page_unresponsive", message: "The page did not answer a quick probe." });
+      nextActions.push({ tool: "page_interrupt", why: "Abort a runaway script without reloading and losing page state." });
+    }
+    if (allConsoleErrors.length) {
+      findings.push({ severity: "error", code: "console_errors", count: allConsoleErrors.length, message: "Recent application errors are captured." });
+      nextActions.push({ tool: "console_get_logs", args: { level: "error", limit: 20 }, why: "Read the full stack and source location." });
+    }
+    if (allFailedRequests.length) {
+      findings.push({ severity: "error", code: "failed_requests", count: allFailedRequests.length, message: "Recent network failures or HTTP 4xx/5xx responses are captured." });
+      nextActions.push({ tool: "network_list_requests", args: { failed_only: true, limit: 20 }, why: "Inspect the failing request, status and initiator." });
+    }
+    if (ctx.pause.active) {
+      findings.push({ severity: "warning", code: "debugger_paused", message: "Execution is currently paused at a breakpoint." });
+      nextActions.push({ tool: "debugger_get_capture", why: "Read the paused call stack and captured locals." });
+    }
+    if (unbound) {
+      findings.push({ severity: "warning", code: "unbound_breakpoints", count: unbound, message: "Some requested breakpoints are not bound to executable code." });
+      nextActions.push({ tool: "debugger_list_breakpoints", why: "Check the source URL and line where each breakpoint was requested." });
+    }
+    if (!findings.length) {
+      findings.push({ severity: "ok", code: "no_observed_failure", message: "No console, network, or liveness failure is currently observed." });
+      nextActions.push({ tool: "app_discover", why: "Map the page's real interactive surface before guessing selectors." });
+    }
+    if (!ctx.conn.preAttach) {
+      nextActions.push({ tool: "page_reload", why: "Capture failures that happened before DevCDP attached." });
+    }
+
+    return {
+      health: findings.some(f => f.severity === "critical") ? "blocked"
+        : findings.some(f => f.severity === "error") ? "errors-observed" : "ready",
+      pageResponsive,
+      target: { url: page.url || conn.targetUrl || null, title: page.title || conn.targetTitle || null, readyState: page.readyState || null },
+      observed: {
+        consoleErrors: ctx.consoleBuf().stats().count,
+        failedRequests: ctx.network.all().filter(r => r.error || (r.status != null && r.status >= 400)).length,
+        bufferedRequests: ctx.network.stats().count,
+        paused: ctx.pause.active,
+        breakpoints: ctx.desired.breakpoints.size,
+        unboundBreakpoints: unbound,
+      },
+      findings,
+      ...(args.include_recent ? { recentConsoleErrors: allConsoleErrors, recentFailedRequests: allFailedRequests } : {}),
+      nextActions,
+      note: "This is a compact triage summary. Follow the suggested tool for full evidence; no response bodies or DOM were fetched.",
     };
   },
 });

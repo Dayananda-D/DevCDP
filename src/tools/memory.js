@@ -112,25 +112,3 @@ defineTool({
     return { recorded: true, id: res.record.id, scope: res.scope, total: ctx.memory.stats().total };
   },
 });
-
-defineTool({
-  name: "memory_import_legacy",
-  destructive: false,
-  description:
-    "One-off import of a v4 Markdown memory file into the current store, skipping the malformed entries v4's missing "
-    + "validation produced. Run once after upgrading, then delete the old file.",
-  needsClient: false,
-  args: {
-    path: { type: "string", description: "Full path to the old memorymanagement.md.", required: true },
-  },
-  async handler(args, ctx) {
-    const res = ctx.memory.migrateFromMarkdown(args.path);
-    return {
-      ...res,
-      total: ctx.memory.stats().total,
-      note: res.skipped
-        ? `${res.skipped} entr${res.skipped === 1 ? "y was" : "ies were"} skipped as unusable (missing category, failure or pattern).`
-        : undefined,
-    };
-  },
-});
