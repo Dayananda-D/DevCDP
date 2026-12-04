@@ -475,6 +475,11 @@ var POS_KEY = "__devcdp_overlay_pos";
 var PANEL_KEY = "__devcdp_panel_collapsed_";
 var PANEL_LAYOUT_KEY = "__devcdp_panel_layout_";
 var PANEL_VIS_KEY = "__devcdp_panel_visible_";
+// The last panel payload the server pushed, kept per-tab so a fresh document can
+// redraw the goal and plan immediately instead of showing an empty skeleton until
+// the server's load-event push arrives (seconds on asset-heavy apps; never, if the
+// AI's turn already ended and no further tool call syncs it).
+var PANEL_STATE_KEY = "__devcdp_panel_state_";
 
 // Two colours, each meaning exactly one thing: blue means DevCDP is working, green
 // means it is your turn.
@@ -1210,6 +1215,7 @@ S.setSessionPanel = function (data) {
   guard("sessionPanel", function () {
     S.panelState = data || {};
     renderPanel(S.panelState);
+    try { sessionStorage.setItem(panelStorageKey(PANEL_STATE_KEY), JSON.stringify({ t: Date.now(), data: S.panelState })); } catch (_) {}
     // After 5s of silence on a "working" status, downgrade to Idle so the
     // panel does not say Working indefinitely after the AI finishes its turn.
     clearTimeout(S._idleTimer);
@@ -1223,6 +1229,22 @@ S.setSessionPanel = function (data) {
         });
       }, 5000);
     }
+  });
+  return true;
+};
+/**
+ * Redraw the panel from the per-tab copy the last push left behind. Keyed by
+ * session id and capped at 10 minutes, so a stale plan from an earlier run can
+ * never masquerade as current, and a real push always overwrites it. Does
+ * nothing once any push has arrived in this document.
+ */
+S.restorePanelFromStore = function () {
+  guard("restorePanel", function () {
+    if (S.panelState && S.panelState.sessionId) return;
+    var saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(panelStorageKey(PANEL_STATE_KEY)) || "null"); } catch (_) {}
+    if (saved && saved.data && saved.data.sessionId
+        && Date.now() - (saved.t || 0) < 600000) S.setSessionPanel(saved.data);
   });
   return true;
 };
@@ -1296,6 +1318,9 @@ if (!S.installed.badge && CFG.badge) {
         }, 2000);
       }
       var chip = part("chip"); if (chip) chip.classList.add("dim");
+      // Redraw the previous document's goal and plan right away (UI-10). Without
+      // this, every navigation blanks the panel until the server's next push.
+      S.restorePanelFromStore();
       S.installed.badge = true;
     });
   });
@@ -1370,6 +1395,7 @@ S.teardown = function () {
     if (S._badgeIv) { clearInterval(S._badgeIv); S._badgeIv = null; }
     var h = document.getElementById("devcdp-badge-host");
     if (h && h.parentNode) h.parentNode.removeChild(h);
+    try { sessionStorage.removeItem(panelStorageKey(PANEL_STATE_KEY)); } catch (_) {}
     var de = document.documentElement;
     if (de) {
       de.removeAttribute("data-devcdp-session");

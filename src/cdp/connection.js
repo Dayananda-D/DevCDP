@@ -655,6 +655,14 @@ export class Connection {
       this.notifyAsk({ type: "navigation", url: frame.url });
     });
 
+    // A new document means a new agent with empty state. The agent redraws the
+    // panel itself from sessionStorage at mount, but that cannot cross an origin
+    // change — so also push as soon as the DOM exists, which on asset-heavy apps
+    // is many seconds before the load event below.
+    c.Page.domContentEventFired(() => {
+      this.setSessionPanel(this.ctx.sessionPanel?.()).catch(() => {});
+    });
+
     // A new document means a new agent with empty state, so anything the user still
     // needs to see has to be put back (UI-10).
     c.Page.loadEventFired(() => {
