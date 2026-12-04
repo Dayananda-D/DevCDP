@@ -1,7 +1,7 @@
 // ─── Connection tools ────────────────────────────────────────────────────────
 
 import { defineTool, listTools } from "../core/tools.js";
-import { listPageTargets, probeVisibility } from "../cdp/targets.js";
+import { listPageTargets, probeVisibility, browserVersion } from "../cdp/targets.js";
 import { liveClaims, liveBrowsers, portsInUse } from "../cdp/registry.js";
 import { launchChrome, findFreePort, findExtensionCapableChrome } from "../cdp/launch.js";
 import { CODES, fail } from "../core/errors.js";
@@ -33,13 +33,18 @@ defineTool({
   needsClient: false,
   args: {
     host:   { type: "string",  description: "Chrome host.", default: "localhost" },
-    port:   { type: "number",  description: "Chrome remote-debugging port.", default: 9222 },
+    port:   { type: "number",  description:
+      "Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222 — "
+      + "on a machine running several debug Chromes, pass it explicitly." },
     target: { type: "string",  description:
       "'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring.",
       default: "visible" },
     browser: { type: "string", description:
       "'new' launches a separate isolated Chrome on the next free port — a browser no other session has touched.",
       enum: ["existing", "new"], default: "existing" },
+    fresh_profile: { type: "boolean", description:
+      "With browser:'new': use a brand-new empty profile instead of the persistent per-port one — no carried-over "
+      + "localStorage, service workers or caches from previous runs.", default: false },
     allow_new_tab: { type: "boolean", description:
       "If every tab is already claimed by another session, open a new one instead of failing.", default: true },
     window: { type: "string", description:
@@ -55,17 +60,30 @@ defineTool({
       + "Shown in the Goal section of the panel. Always pass this." },
   },
   async handler(args, ctx) {
-    let { host, port } = args;
+    const host = args.host;
+    // No silent 9222: an omitted port reuses this session's last one, and the reply
+    // below always says which browser was actually attached.
+    let port = args.port ?? ctx.conn.port ?? 9222;
+    const portDefaulted = args.port == null && args.browser !== "new";
     let launched = null;
+
+    // A second connect displaces whatever this session already holds. That is how one
+    // agent silently voids another's work when several share this MCP session.
+    const previous = ctx.conn.targetId
+      ? { targetId: ctx.conn.targetId, port: ctx.conn.port || undefined }
+      : null;
 
     if (args.browser === "new") {
       port = await findFreePort(host, ctx.cfg.portRange, portsInUse());
-      launched = await launchChrome({ port, cfg: ctx.cfg });
+      launched = await launchChrome({ port, cfg: ctx.cfg, freshProfile: args.fresh_profile });
       // Recorded so sessions_list can attribute it and so no other session picks this
       // port while Chrome is still starting. Released, never closed, when we exit.
       ctx.registry.registerBrowser(port, {
         pid: launched.pid, executable: launched.executable, profile: launched.profile,
       });
+    } else if (args.fresh_profile) {
+      fail(CODES.BAD_ARGS, "fresh_profile only applies with browser:'new'.",
+        "An existing browser already has its profile; pass browser:'new' to launch one on a fresh profile.");
     }
 
     const info = await ctx.conn.attach({
@@ -91,11 +109,40 @@ defineTool({
     // one we were asked for.
     const escalated = !launched && ctx.conn.launchedBrowser;
 
+    // Say which browser answered — on a machine running several debug Chromes, a
+    // defaulted port attaches somewhere and looks completely healthy.
+    const version = await browserVersion(host, ctx.conn.port || port);
+    const otherPorts = [...portsInUse()].filter(p => p !== (ctx.conn.port || port));
+
+    // A page already controlled by a service worker can boot happily on yesterday's
+    // bundle and read as a valid PASS — worth one line at the moment of attach.
+    const swControlled = (await ctx.conn.evalQuiet(
+      "String(!!(navigator.serviceWorker && navigator.serviceWorker.controller))", 1500).catch(() => null)) === "true";
+
     return {
       connected: true,
       ...info,
+      attachedBrowser: { host, port: ctx.conn.port || port, ...(version?.product ? { product: version.product } : {}) },
+      ...(portDefaulted && otherPorts.length ? {
+        portNote: `No port was given, so ${ctx.conn.port || port} was used — but other DevCDP sessions hold browsers on `
+                + `port(s) ${otherPorts.join(", ")}. Pass port: explicitly if you meant one of those.`,
+      } : {}),
+      ...(previous && previous.targetId !== ctx.conn.targetId ? {
+        switchedFrom: previous,
+        warning: "This session was already attached to another tab — that claim was just released. If a second agent "
+               + "shares this MCP session, its work on the previous tab is now void: run parallel agents against "
+               + "separate MCP server instances, or coordinate with the session_agent_* lease tools.",
+      } : {}),
+      ...(swControlled ? {
+        serviceWorker: {
+          controlsPage: true,
+          note: "A service worker controls this page, so what loaded may be served from its cache rather than the "
+              + "network — a redeploy can leave this page on a stale bundle that looks healthy. If freshness matters, "
+              + "page_reload(clear_state:true) unregisters it and clears the origin's caches first.",
+        },
+      } : {}),
       ...(launched || escalated ? { launchedBrowser: launched || ctx.conn.launchedBrowser } : {}),
-      ...(escalated ? { note: `Every tab on port ${args.port} was claimed, so this session launched its own browser on `
+      ...(escalated ? { note: `Every tab on port ${port} was claimed, so this session launched its own browser on `
                             + `port ${ctx.conn.port}.` } : {}),
       next: (args.session_name && args.goal)
         ? "Panel is populated. Call session_start when you have an ordered investigation plan with steps."
@@ -131,7 +178,8 @@ defineTool({
     let page = {}, pageStalled = false;
     try {
       const res = await conn.eval(
-        `JSON.stringify({url:location.href,title:document.title,readyState:document.readyState})`,
+        `JSON.stringify({url:location.href,title:document.title,readyState:document.readyState,
+                         sw:!!(navigator.serviceWorker&&navigator.serviceWorker.controller)})`,
         { timeoutMs: 2500, recover: false, label: "status probe" });
       page = JSON.parse(res?.result?.value || "{}");
     } catch (_) { pageStalled = true; }
@@ -203,7 +251,14 @@ defineTool({
                    + "work. Call page_interrupt to abort the running script; reloading will not free it." }
         : { pageResponsive: true }),
       tabGrouping: grouping,
-      target: { id: conn.targetId, ...page },
+      ...(page.sw ? {
+        serviceWorker: {
+          controlsPage: true,
+          note: "A service worker controls this page — content may come from its cache, not the network. "
+              + "page_reload(clear_state:true) resets it when freshness matters.",
+        },
+      } : {}),
+      target: { id: conn.targetId, url: page.url, title: page.title, readyState: page.readyState },
       attachedAt: conn.attachedAt,
       ...(conn.followed?.size
         ? { tabsAppOpened: conn.followedTabs(),
@@ -260,15 +315,16 @@ defineTool({
   needsClient: false,
   args: {
     host:  { type: "string",  description: "Chrome host.", default: "localhost" },
-    port:  { type: "number",  description: "Chrome remote-debugging port.", default: 9222 },
+    port:  { type: "number",  description: "Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222." },
     probe: { type: "boolean", description: "Check which tab is really visible (one extra round trip).", default: true },
   },
   async handler(args, ctx) {
-    const pages  = await listPageTargets(args.host, args.port);
-    const claims = liveClaims().filter(c => c.port === args.port);
+    const port   = args.port ?? ctx.conn.port ?? 9222;
+    const pages  = await listPageTargets(args.host, port);
+    const claims = liveClaims().filter(c => c.port === port);
     const byTarget = new Map(claims.map(c => [c.targetId, c]));
 
-    const vis = args.probe && pages.length ? await probeVisibility(args.host, args.port, pages) : new Map();
+    const vis = args.probe && pages.length ? await probeVisibility(args.host, port, pages) : new Map();
 
     // TOOL-1 lived here: v4's lean() stripped any key named `tabs`, and quiet
     // defaulted to true, so this tool returned {count:N} and nothing else.
@@ -290,7 +346,7 @@ defineTool({
 
     return {
       count: tabs.length,
-      port: args.port,
+      port,
       tabs,
       available: tabs.filter(t => t.available).length,
       claimedByOthers: tabs.filter(t => t.claimedBy && t.claimedBy !== "this session").length,
@@ -397,15 +453,38 @@ defineTool({
     + "the attach cannot be recovered — a reload replays everything with DevCDP watching.",
   args: {
     bypass_cache: { type: "boolean", description: "Ignore the HTTP cache (hard reload).", default: false },
+    clear_state: { type: "boolean", description:
+      "Before reloading: unregister this origin's service workers and clear its Cache Storage, localStorage, "
+      + "IndexedDB and WebSQL, then reload bypassing the HTTP cache. The one reliable fix for a page serving a "
+      + "stale bundle after a redeploy. Cookies are kept, so logins survive.", default: false },
   },
   async handler(args, ctx) {
+    let cleared = null;
+    if (args.clear_state) {
+      const origin = await ctx.conn.evalQuiet("location.origin", 2000);
+      if (!origin || !/^https?:\/\//.test(String(origin))) {
+        fail(CODES.BAD_ARGS, `clear_state needs an http(s) page; this one is at ${origin || "an unknown origin"}.`,
+          "Navigate to the application first, then reload with clear_state.");
+      }
+      // One compound clear: any single mechanism (SW alone, caches alone) left the
+      // stale-bundle symptom reproducible in the field; the combination did not.
+      const types = "service_workers,cache_storage,local_storage,indexeddb,websql";
+      await ctx.conn.client.Storage.clearDataForOrigin({ origin: String(origin), storageTypes: types });
+      cleared = { origin: String(origin), types: types.split(",") };
+    }
+
     ctx.network.clear();
     ctx.consoleBuf().clear();
-    await ctx.conn.client.Page.reload({ ignoreCache: args.bypass_cache });
+    await ctx.conn.client.Page.reload({ ignoreCache: args.bypass_cache || args.clear_state });
     ctx.conn.setBadge("reloading", "busy");
     return {
       reloaded: true,
-      bypassedCache: args.bypass_cache,
+      bypassedCache: args.bypass_cache || args.clear_state,
+      ...(cleared ? {
+        clearedState: cleared,
+        stateNote: "Service workers unregistered and origin storage cleared, HTTP cache bypassed — this load cannot "
+                 + "come from a stale bundle. Cookies were kept.",
+      } : {}),
       note: "Console and network buffers were cleared so what you read next belongs to this load.",
     };
   },

@@ -236,9 +236,17 @@ function locate(spec) {
     var all = deepQueryAll(document, '*');
     var hits = [];
     for (var i = 0; i < all.length; i++) {
+      var cand = all[i];
+      // Nothing in <head> and no script/style can be what a person means by "the text
+      // on screen" — matching the document <title> satisfied waits for screens that
+      // never rendered, reported as matched + hidden + tag:title.
+      var tn = cand.tagName;
+      if (tn === 'SCRIPT' || tn === 'STYLE' || tn === 'NOSCRIPT' || tn === 'TEMPLATE'
+        || tn === 'TITLE' || tn === 'META' || tn === 'LINK' || tn === 'HEAD') continue;
+      if (cand.closest && cand.closest('head')) continue;
       // Containers match everything their children say; only take a node whose own
       // rendered text is the match.
-      if (textMatches(all[i], spec)) hits.push(all[i]);
+      if (textMatches(cand, spec)) hits.push(cand);
     }
     // Prefer the innermost: drop any candidate that contains another candidate.
     for (var h = 0; h < hits.length; h++) {

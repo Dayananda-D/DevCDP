@@ -68,9 +68,10 @@ Attach to a Chrome tab over the DevTools Protocol and start observing it (consol
 Arguments:
 
   - `host` · *string* · default `"localhost"` — Chrome host.
-  - `port` · *number* · default `9222` — Chrome remote-debugging port.
+  - `port` · *number* — Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222 — on a machine running several debug Chromes, pass it explicitly.
   - `target` · *string* · default `"visible"` — 'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring.
   - `browser` · *string* · default `"existing"` · one of `existing`, `new` — 'new' launches a separate isolated Chrome on the next free port — a browser no other session has touched.
+  - `fresh_profile` · *boolean* · default `false` — With browser:'new': use a brand-new empty profile instead of the persistent per-port one — no carried-over localStorage, service workers or caches from previous runs.
   - `allow_new_tab` · *boolean* · default `true` — If every tab is already claimed by another session, open a new one instead of failing.
   - `window` · *string* · default `"current"` · one of `current`, `new` — 'new' gives this session its own browser window — the fallback when Chrome tab groups are unavailable.
   - `session_name` · *string* — REQUIRED in practice: your conversation or session title (e.g. 'Fix login bug'). Shown as the session name in the activity panel the user is watching. Always pass this.
@@ -112,7 +113,7 @@ List the debuggable tabs in Chrome with their index, title, URL, whether each is
 Arguments:
 
   - `host` · *string* · default `"localhost"` — Chrome host.
-  - `port` · *number* · default `9222` — Chrome remote-debugging port.
+  - `port` · *number* — Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222.
   - `probe` · *boolean* · default `true` — Check which tab is really visible (one extra round trip).
 
 *Read-only; works without an attached tab.*
@@ -146,6 +147,7 @@ Reload the attached tab. Useful right after attaching, because console history a
 Arguments:
 
   - `bypass_cache` · *boolean* · default `false` — Ignore the HTTP cache (hard reload).
+  - `clear_state` · *boolean* · default `false` — Before reloading: unregister this origin's service workers and clear its Cache Storage, localStorage, IndexedDB and WebSQL, then reload bypassing the HTTP cache. The one reliable fix for a page serving a stale bundle after a redeploy. Cookies are kept, so logins survive.
 
 *Changes page or app state.*
 
@@ -548,7 +550,7 @@ Arguments:
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
   - `frame` · *string* · default `"main"` — 'main' (default) or a substring of a frame's origin/name. Single-page apps often render the screen you want in a child frame.
-  - `timeout_ms` · *number* · default `5000` — How long to wait for the element to become actionable before giving up.
+  - `timeout_ms` · *number* · default `5000` — How long to wait, in ms — up to 600000 (10 minutes) here, because some screens legitimately take minutes.
   - `state` · *string* · default `"visible"` · one of `visible`, `hidden`, `enabled`, `detached`, `stable` — What to wait for: 'visible' (default), 'hidden', 'enabled', 'detached', or 'stable' (present and no longer moving).
   - `contains_text` · *string* — Also require the element to contain this text.
 

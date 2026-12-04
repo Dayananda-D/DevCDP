@@ -1151,6 +1151,24 @@ try {
       });
   });
 
+  await check("ui_wait_for never satisfies against the hidden <title> (FDBK-12)", async () => {
+    // Waiting for a screen name used to match the document <title> and report
+    // matched + hidden + tag:title — saying nothing about whether the screen rendered.
+    await call(ctx, "console_evaluate", { expression: "document.title = 'ZebraScreenName'; 'ok'" });
+    await assert.rejects(
+      () => call(ctx, "ui_wait_for", { text: "ZebraScreenName", timeout_ms: 500 }),
+      e => {
+        assert.equal(e.code, "TIMEOUT");
+        assert.equal(e.details.matched, 0, `the <title> must not count as a match, got ${JSON.stringify(e.details)}`);
+        return true;
+      });
+  });
+
+  await check("a camelCase timeout is folded into timeout_ms, not rejected (FDBK-23)", async () => {
+    const res = await call(ctx, "ui_wait_for", { selector: "[data-testid=save-order]", timeoutMs: 3000 });
+    assert.equal(res.met, true, "the alias must behave exactly like timeout_ms");
+  });
+
   await check("ui_check sets a state instead of toggling blindly", async () => {
     await call(ctx, "console_evaluate", { expression: `
       var c = document.createElement('input');
@@ -1363,6 +1381,20 @@ try {
         assert.match(e.hint, /ui_inspect|dom_query/);
         return true;
       });
+  });
+
+  await check("page_reload(clear_state) wipes origin storage and service workers (FDBK-4)", async () => {
+    await call(ctx, "console_evaluate", { expression:
+      "localStorage.setItem('_ext:stale-bundle-cache', 'yesterday'); 'ok'" });
+    const res = await call(ctx, "page_reload", { clear_state: true });
+    assert.equal(res.bypassedCache, true, "clear_state must also bypass the HTTP cache");
+    assert.ok(res.clearedState?.types.includes("service_workers"), "service workers must be in the clear");
+    assert.ok(res.clearedState?.types.includes("local_storage"), "localStorage must be in the clear");
+    await until(async () => {
+      const v = await call(ctx, "console_evaluate", { expression:
+        "document.readyState !== 'loading' ? String(localStorage.getItem('_ext:stale-bundle-cache')) : null" });
+      return v.value === "null" ? v : null;
+    }, { what: "the reloaded page to show cleared localStorage" });
   });
 
   // ── network ───────────────────────────────────────────────────────────────

@@ -148,7 +148,13 @@ export async function pickTarget({ host, port, target = "visible", excludeIds = 
                : null;
 
   if (needle) {
-    const matches = free.filter(t => t.url.includes(needle) || (t.title || "").includes(needle));
+    // Match the part of the URL that identifies the PAGE first. A needle that only
+    // appears inside another tab's query string (?filter=<needle>) used to win the
+    // match and attach — nearly navigating away a tab holding state someone needed.
+    const beforeQuery = u => { try { const x = new URL(u); return x.origin + x.pathname; } catch (_) { return String(u).split(/[?#]/)[0]; } };
+    const pathMatches  = free.filter(t => beforeQuery(t.url).includes(needle) || (t.title || "").includes(needle));
+    const queryMatches = pathMatches.length ? [] : free.filter(t => t.url.includes(needle));
+    const matches = pathMatches.length ? pathMatches : queryMatches;
     if (!matches.length) {
       fail(CODES.NO_TARGET,
         `No unclaimed tab matches "${needle}".`,
@@ -160,7 +166,12 @@ export async function pickTarget({ host, port, target = "visible", excludeIds = 
       reason: `url-match:${needle}`,
       candidates: matches.map(describe),
       excluded,
-      ...(matches.length > 1 ? { ambiguous: true, note: `${matches.length} tabs matched; took the first. Use index: or a longer substring to disambiguate.` } : {}),
+      ...(queryMatches.length ? {
+        matchedInQueryStringOnly: true,
+        note: `"${needle}" appears only inside a URL's query string, not in any tab's origin, path or title — `
+            + "confirm with list_tabs that this is really the tab you meant.",
+      } : {}),
+      ...(matches.length > 1 ? { ambiguous: true, note: `${matches.length} tabs matched; took the first. Use index: or a longer substring to disambiguate.`, allMatches: matches.map(describe) } : {}),
     };
   }
 
@@ -190,6 +201,14 @@ export async function pickTarget({ host, port, target = "visible", excludeIds = 
   }
 
   return { chosen: free[0], reason: free.length === 1 ? "only-unclaimed-tab" : "first-unclaimed", candidates: free.map(describe), excluded };
+}
+
+/** Which browser is actually answering on this port — so attaching can say so. */
+export async function browserVersion(host, port) {
+  try {
+    const v = await CDP.Version({ host, port });
+    return { product: v.Browser || null, protocol: v["Protocol-Version"] || undefined };
+  } catch (_) { return null; }
 }
 
 /**

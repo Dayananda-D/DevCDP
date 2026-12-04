@@ -39,7 +39,7 @@ const TARGET_ARGS = {
   exact:    { type: "boolean", description: "Require the whole text to match rather than a substring.", default: false },
   nth:      { type: "number", description: "Which match to use when several qualify, 0-based.", default: 0, min: 0, max: 500 },
   frame:    { type: "string", description: "'main' (default) or a substring of a frame's origin/name. Single-page apps often render the screen you want in a child frame.", default: "main" },
-  timeout_ms: { type: "number", description: "How long to wait for the element to become actionable before giving up.", default: 5000, min: 0, max: 60000 },
+  timeout_ms: { type: "number", description: "How long to wait for the element to become actionable before giving up.", default: 5000, min: 0, max: 60000, aliases: ["timeoutMs", "timeout"] },
 };
 
 const targetOf = args => ({
@@ -961,8 +961,13 @@ defineTool({
     "Block until the page reaches a state: an element appears, disappears, becomes enabled, or some text shows up. "
     + "This is the honest alternative to guessing a sleep — it returns as soon as the condition holds, and when it "
     + "does not, it says what the page looked like instead of just timing out.",
+  // Waiting is this tool's whole job, so the global per-tool deadline must not cut a
+  // legitimately long wait short of its own timeout_ms.
+  deadlineFor: (args, ctx) => Math.max(ctx.cfg.toolTimeoutMs || 0, (args.timeout_ms ?? 5000) + 10000),
   args: {
     ...TARGET_ARGS,
+    timeout_ms: { ...TARGET_ARGS.timeout_ms, max: 600000,
+      description: "How long to wait, in ms — up to 600000 (10 minutes) here, because some screens legitimately take minutes." },
     state: {
       type: "string",
       description: "What to wait for: 'visible' (default), 'hidden', 'enabled', 'detached', or 'stable' (present and no longer moving).",
