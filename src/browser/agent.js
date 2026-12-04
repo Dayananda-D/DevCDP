@@ -506,6 +506,12 @@ function buildChrome() {
   root.innerHTML =
     "<style>" +
     ":host{all:initial}" +
+    // Input guard: while the server is dispatching trusted input, nothing we draw may
+    // receive it. The activity panel is pointer-events:auto by design (it has buttons),
+    // which means a real CDP click aimed at an app element underneath it is swallowed
+    // by the panel — reported as delivered, never seen by the application. The server
+    // sets this attribute around every dispatch; !important outranks the panel's rule.
+    ":host([data-devcdp-noinput]) *{pointer-events:none!important}" +
     // A 1px line, with the presence carried by a soft inward fade rather than by
     // line weight — visible at a glance without drawing a hard frame around the app.
     //
@@ -840,6 +846,45 @@ S.clearPointer = function () {
   return true;
 };
 S.cursorVisible = function () { var c = part("cur"); return !!(c && c.classList.contains("on")); };
+
+// Pointer-position echo, always on and independent of the badge: the server dispatches
+// a trusted move and reads back where the page actually saw it. Browser zoom scales CSS
+// pixels while CDP input coordinates do not follow, so a dispatched point lands short of
+// the target — and the echo is the only version-proof way to measure that misdirection.
+if (!S.installed.pointerEcho) {
+  guard("pointerEcho", function () {
+    document.addEventListener("pointermove", function (e) {
+      S._lastMove = { x: e.clientX, y: e.clientY, t: Date.now() };
+    }, { passive: true, capture: true });
+    S.installed.pointerEcho = true;
+  });
+}
+S.lastMove = function () { return S._lastMove || null; };
+
+/**
+ * Make the entire overlay pointer-transparent while the server dispatches input, so
+ * the activity panel can never swallow a trusted click aimed underneath it. Left on
+ * after a hover on purpose — releasing would recompute :hover and close the menu the
+ * hover just opened. Auto-releases so the panel is never left dead to the user if
+ * the releasing call never arrives (navigation mid-action, server gone).
+ */
+var inputGuardTimer = null;
+S.inputGuard = function (on) {
+  guard("inputGuard", function () {
+    var h = document.getElementById("devcdp-badge-host");
+    if (!h) return;
+    if (inputGuardTimer) { clearTimeout(inputGuardTimer); inputGuardTimer = null; }
+    if (on) {
+      h.setAttribute("data-devcdp-noinput", "");
+      inputGuardTimer = setTimeout(function () {
+        guard("inputGuardRelease", function () { h.removeAttribute("data-devcdp-noinput"); });
+      }, 10000);
+    } else {
+      h.removeAttribute("data-devcdp-noinput");
+    }
+  });
+  return true;
+};
 
 function part(id) {
   var h = document.getElementById("devcdp-badge-host");

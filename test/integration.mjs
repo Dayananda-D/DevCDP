@@ -28,9 +28,7 @@ import "../src/tools/debugger.js";
 import "../src/tools/session.js";
 import "../src/tools/memory.js";
 import "../src/tools/discover.js";
-import "../src/tools/guide.js";
 import "../src/tools/settings.js";
-import "../src/tools/diagnose.js";
 
 const REGISTRY_DIR = path.join(os.tmpdir(), `devcdp-test-registry-${process.pid}`);
 process.env.DEVCDP_REGISTRY_DIR = REGISTRY_DIR;
@@ -925,6 +923,64 @@ try {
     assert.match(String(res.path), /button/);
   });
 
+  await check("text targeting climbs to the control that owns the text (FDBK-11)", async () => {
+    // The visible words live in an <h4> inside the button — the field case where the
+    // click was delivered to the heading and the application ignored it.
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button');
+      b.id = 'wrapped-ctl';
+      b.innerHTML = '<h4 style="margin:0">Continue shopping</h4>';
+      document.body.appendChild(b);
+      window.__wrapHits = 0;
+      b.addEventListener('click', function(e){ if (e.isTrusted) window.__wrapHits++; });
+      'ok'` });
+    const res = await call(ctx, "ui_click", { text: "Continue shopping" });
+    assert.equal(res.clicked.tag, "button", "must resolve to the button, not the inner h4");
+    const hits = (await call(ctx, "console_evaluate", { expression: "window.__wrapHits" })).value;
+    assert.equal(hits, 1, "the trusted click must reach the control");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('wrapped-ctl').remove(); 'ok'" });
+  });
+
+  await check("selector + text is an AND, never a silent widening (FDBK-2)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var wrap = document.createElement('div'); wrap.id = 'and-rows';
+      wrap.innerHTML = '<div class="trow">Alpha</div><div class="trow">Bravo</div><div class="trow" id="row-charlie">Charlie</div>';
+      document.body.appendChild(wrap); 'ok'` });
+    const res = await call(ctx, "ui_click", { selector: ".trow", text: "Charlie" });
+    assert.equal(res.clicked.id, "row-charlie", "must act on the element matching BOTH criteria");
+    assert.ok(!res.matched || res.matched === 1, "both criteria together must narrow to one row");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('and-rows').remove(); 'ok'" });
+  });
+
+  await check("a click under the activity panel reaches the app, not the panel (FDBK-1)", async () => {
+    // Park a control in the top-right strip where the activity panel sits.
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button'); b.id = 'under-panel'; b.textContent = 'Under the panel';
+      b.style.cssText = 'position:fixed;top:60px;right:40px;z-index:1;width:220px;height:40px';
+      document.body.appendChild(b);
+      window.__underHits = 0;
+      b.addEventListener('click', function(e){ if (e.isTrusted) window.__underHits++; });
+      'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#under-panel" });
+    assert.equal(res.clicked.id, "under-panel");
+    const hits = (await call(ctx, "console_evaluate", { expression: "window.__underHits" })).value;
+    assert.equal(hits, 1, "the trusted click must pass through DevCDP's own overlay");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('under-panel').remove(); 'ok'" });
+  });
+
+  await check("an action that opens a new tab says so (FDBK-13)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button'); b.id = 'opener'; b.textContent = 'Open popup';
+      b.addEventListener('click', function(){ window.open(location.href + '?popup=1', '_blank'); });
+      document.body.appendChild(b); 'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#opener" });
+    assert.ok(res.caused.newTabs?.length === 1,
+      `the new tab must be reported, got ${JSON.stringify(res.caused.newTabs)}`);
+    assert.match(res.caused.newTabNote, /ORIGINAL tab/);
+    try { await ctx.conn.client.Target.closeTarget({ targetId: res.caused.newTabs[0].targetId }); } catch (_) {}
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('opener').remove(); 'ok'" });
+  });
+
   await check("ui_click refuses to guess when the target is not there", async () => {
     await assert.rejects(
       () => call(ctx, "ui_click", { selector: "#does-not-exist", timeout_ms: 300 }),
@@ -1643,10 +1699,13 @@ try {
 
         await call(gCtx, "devtools_connect", { port: gPort, target: `url-match:${fixture.origin}` });
 
+        // Same reasoning as the load check above: the suite runs several browsers at
+        // once, and a service worker that groups in two seconds on an idle machine
+        // takes much longer here. A short window tests the machine, not the feature.
         const grouped = await until(async () => {
           const st = await call(gCtx, "devtools_status", {});
           return st.tabGrouping?.grouped ? st.tabGrouping : null;
-        }, { timeout: 15000, interval: 700, what: "the tab to be put in a Chrome tab group" });
+        }, { timeout: 30000, interval: 700, what: "the tab to be put in a Chrome tab group" });
 
         assert.ok(Number.isInteger(grouped.groupId), `no group id: ${JSON.stringify(grouped)}`);
         assert.equal(grouped.color, "blue", "the group must match the border colour");
@@ -1777,7 +1836,7 @@ try {
     assert.ok(s.settings.browser, "browser options must be listed");
     // A setting at its default is reported as a bare value; only an overridden one
     // carries {value, from}.
-    assert.equal(s.settings.toasts.toastCorner, "tr");
+    assert.equal(s.settings.toasts.toastCorner, "bc");
     assert.ok(s.files.editThisOne, "must say which file to edit");
     assert.ok(Array.isArray(s.files.searched) && s.files.searched.length >= 4);
     assert.match(s.precedence, /environment variables/);
@@ -1819,7 +1878,7 @@ try {
     assert.equal(fresh._meta.provenance.badgeCorner, file, "provenance must name the file");
     assert.ok(fresh._meta.unknownKeys.includes("nonsenseKey"),
       "an unrecognised key must be reported, not silently ignored");
-    assert.equal(fresh.toastCorner, "tr",
+    assert.equal(fresh.toastCorner, "bc",
       "the messages keep their own corner and must not be dragged along by badgeCorner");
 
     // And the value must reach the page, not just the config object.
@@ -1874,11 +1933,12 @@ try {
     assert.ok(stacked.count > 1, `messages should stack, saw ${stacked.count}`);
     assert.ok(stacked.count <= ctx.cfg.toastMaxVisible, `stack must be capped at ${ctx.cfg.toastMaxVisible}, saw ${stacked.count}`);
     assert.match(stacked.bg, /rgba\(/, "must be translucent");
-    // The messages stay top-right even though the badge is centred — they are a
-    // stream to glance at, not something anchored to the draggable chip.
-    assert.ok(stacked.right > stacked.viewportWidth - 400,
-      `messages belong top-right, got right=${stacked.right} of ${stacked.viewportWidth}`);
-    assert.ok(stacked.top < 200, `messages belong top-right, got top=${stacked.top}`);
+    // The messages keep their own bottom-centre corner even though the badge is
+    // centred top — they are a stream to glance at, not anchored to the chip.
+    const mid = (stacked.left + stacked.right) / 2;
+    assert.ok(Math.abs(mid - stacked.viewportWidth / 2) < stacked.viewportWidth / 4,
+      `messages belong bottom-centre, got left=${stacked.left} right=${stacked.right} of ${stacked.viewportWidth}`);
+    assert.ok(stacked.top > 200, `messages belong at the bottom, got top=${stacked.top}`);
 
     // They must clear themselves without anyone asking.
     await until(async () => (await state()).count === 0,

@@ -147,6 +147,59 @@ function describe(el) {
   return d;
 }
 
+/** Does this element match the given test attribute value? */
+function matchesTestid(el, spec) {
+  var attrs = spec.testAttributes || ['data-testid'];
+  for (var a = 0; a < attrs.length; a++) {
+    try { if (el.getAttribute(attrs[a]) === spec.testid) return true; } catch (_) {}
+  }
+  return false;
+}
+
+/** Does this element's own readable text satisfy the spec's text criterion? */
+function textMatches(el, spec) {
+  var own = textOf(el).toLowerCase();
+  if (!own) return false;
+  var needle = String(spec.text).toLowerCase();
+  return spec.exact ? own === needle : own.indexOf(needle) !== -1;
+}
+
+// What a click is actually *for*. Used to climb from a text node's element to the
+// control that owns it.
+var ACTIONABLE_SEL = 'button,a[href],input,select,textarea,option,summary,[onclick],[contenteditable=true],' +
+  '[role=button],[role=link],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],' +
+  '[role=tab],[role=option],[role=checkbox],[role=radio],[role=switch],[role=combobox]';
+function isActionableEl(el) {
+  try { return !!(el && el.matches && el.matches(ACTIONABLE_SEL)); } catch (_) { return false; }
+}
+
+/**
+ * Climb from the element that carries the text to the control that owns it.
+ *
+ * Text matching prefers the innermost element, which is right for *finding* —
+ * matching on containers returns <body> for everything — and wrong for *acting*:
+ * the visible words on a button usually live in a <span> or <h4> inside it, and an
+ * application whose handler checks event.target sees a click on the heading, not on
+ * the button. Field case: a bot-check button whose inner <h4> matched; the click
+ * was delivered and ignored. Climb a few hops to the nearest semantic control, and
+ * stay put when there is none — a plain text block is its own target.
+ */
+function actionableAncestor(el) {
+  if (isActionableEl(el)) return el;
+  var n = el, hops = 0;
+  while (n && hops++ < 6) {
+    var parent = n.parentElement;
+    if (!parent && n.getRootNode) {
+      var root = n.getRootNode();
+      parent = root && root.host ? root.host : null;   // climb out of a shadow root
+    }
+    if (!parent || parent.nodeType !== 1 || ours(parent)) break;
+    if (isActionableEl(parent)) return parent;
+    n = parent;
+  }
+  return el;
+}
+
 /** The smallest CSS path that identifies this element again — for reporting only. */
 function pathOf(el) {
   var parts = [], node = el, depth = 0;
@@ -180,21 +233,14 @@ function locate(spec) {
       out = deepQueryAll(document, '[' + attrs[a] + '=' + JSON.stringify(spec.testid) + ']');
     }
   } else if (spec.text) {
-    var needle = String(spec.text).toLowerCase();
-    var exact  = !!spec.exact;
     var all = deepQueryAll(document, '*');
     var hits = [];
     for (var i = 0; i < all.length; i++) {
-      var el = all[i];
       // Containers match everything their children say; only take a node whose own
       // rendered text is the match.
-      var own = textOf(el).toLowerCase();
-      if (!own) continue;
-      var ok = exact ? own === needle : own.indexOf(needle) !== -1;
-      if (!ok) continue;
-      // Prefer the innermost: drop any candidate that contains another candidate.
-      hits.push(el);
+      if (textMatches(all[i], spec)) hits.push(all[i]);
     }
+    // Prefer the innermost: drop any candidate that contains another candidate.
     for (var h = 0; h < hits.length; h++) {
       var inner = false;
       for (var k = 0; k < hits.length; k++) {
@@ -202,15 +248,33 @@ function locate(spec) {
       }
       if (!inner) out.push(hits[h]);
     }
-    // A label is not the control. If the match is a <label>, follow it.
     for (var m = 0; m < out.length; m++) {
       var e = out[m];
       if (e.tagName === 'LABEL') {
+        // A label is not the control. Follow it.
         var forId = e.getAttribute('for');
         var ctrl = forId ? document.getElementById(forId) : e.querySelector('input,select,textarea,button');
         if (ctrl) out[m] = ctrl;
+      } else {
+        out[m] = actionableAncestor(e);
       }
     }
+    // Climbing can land two text hits on the same control; keep one of each.
+    var seen = [];
+    out = out.filter(function (el) {
+      if (seen.indexOf(el) !== -1) return false;
+      seen.push(el); return true;
+    });
+  }
+
+  // Extra criteria NARROW the primary match (AND) — they never widen it and are never
+  // ignored. selector + text used to silently drop text, so nth counted the selector's
+  // matches alone and acted on a different row than the caller named.
+  if (spec.selector && spec.testid) {
+    out = out.filter(function (el) { return matchesTestid(el, spec); });
+  }
+  if ((spec.selector || spec.testid) && spec.text) {
+    out = out.filter(function (el) { return textMatches(el, spec); });
   }
 
   if (spec.role) {
@@ -282,23 +346,27 @@ function qualify(el, opts) {
 
   if (opts.hitTest === false) {
     var c = aimPoints(r)[0];
-    return { ready: true, x: c.x + off.dx, y: c.y + off.dy, rect: box(r), node: describe(el),
-             frameOffset: off.dx || off.dy ? off : undefined };
+    var res = { ready: true, x: c.x + off.dx, y: c.y + off.dy, rect: box(r), node: describe(el),
+                frameOffset: off.dx || off.dy ? off : undefined };
+    // No gate, but still look: the caller asked to click blind (force), so the one
+    // honest thing left is to report what is really at the point beside the target.
+    var probed = topAt(c.x, c.y);
+    if (probed && probed !== el && !el.contains(probed) && !probed.contains(el)) {
+      res.hit = describe(probed); res.hitPath = pathOf(probed);
+    }
+    return res;
   }
 
   var points = aimPoints(r), blocker = null;
   for (var i = 0; i < points.length; i++) {
     var p = points[i];
-    var top = null;
-    try { top = document.elementFromPoint(p.x, p.y); } catch (_) {}
+    var top = topAt(p.x, p.y);
     if (!top) continue;
     if (top === el || el.contains(top) || top.contains(el)) {
       return { ready: true, x: p.x + off.dx, y: p.y + off.dy, rect: box(r), node: describe(el),
                aimedAt: i === 0 ? 'centre' : 'offset',
                frameOffset: (off.dx || off.dy || off.crossOrigin) ? off : undefined };
     }
-    // Our own overlay is never a legitimate blocker: it is click-through by design,
-    // so if it is on top something has gone wrong in the overlay, not the app.
     if (!blocker) blocker = { node: describe(top), path: pathOf(top), isDevCdpOverlay: ours(top) };
   }
   return {
@@ -306,6 +374,28 @@ function qualify(el, opts) {
     detail: 'Something else is on top of this element at every point we would click.',
     blockedBy: blocker,
   };
+}
+
+/**
+ * The topmost APPLICATION element at a point.
+ *
+ * DevCDP's own overlay is skipped on purpose: the server suppresses its pointer
+ * events around every dispatch, so it can never be what an event actually reaches —
+ * and reporting it as the blocker sent sessions off to fight the overlay instead of
+ * the modal underneath it.
+ */
+function topAt(x, y) {
+  try {
+    if (!document.elementsFromPoint) {
+      var one = document.elementFromPoint(x, y);
+      return one && !ours(one) ? one : null;
+    }
+    var stack = document.elementsFromPoint(x, y);
+    for (var s = 0; s < stack.length; s++) {
+      if (stack[s] && !ours(stack[s])) return stack[s];
+    }
+  } catch (_) {}
+  return null;
 }
 
 function box(r) {

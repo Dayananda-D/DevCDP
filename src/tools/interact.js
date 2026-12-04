@@ -32,9 +32,9 @@ import { qualifyExpression, withElementExpression } from "../browser/locate.js";
 // ── target arguments, shared by every tool here ──────────────────────────────
 // One vocabulary for "which element", so learning it once is enough.
 const TARGET_ARGS = {
-  selector: { type: "string", description: "CSS selector. Descends into open shadow roots." },
-  text:     { type: "string", description: "Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input." },
-  testid:   { type: "string", description: "Value of a test attribute (data-testid and friends — see the testAttributes setting)." },
+  selector: { type: "string", description: "CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element." },
+  text:     { type: "string", description: "Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND)." },
+  testid:   { type: "string", description: "Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND." },
   role:     { type: "string", description: "Narrow the matches to this ARIA role." },
   exact:    { type: "boolean", description: "Require the whole text to match rather than a substring.", default: false },
   nth:      { type: "number", description: "Which match to use when several qualify, 0-based.", default: 0, min: 0, max: 500 },
@@ -169,14 +169,23 @@ const describeTarget = args =>
 // The buffers are already running, so what an action caused costs nothing extra to
 // report — only the discipline of taking a mark before and reading after.
 
-function markBefore(ctx) {
+async function markBefore(ctx) {
   const networkStats = ctx.network.stats?.() || {};
   return {
     console: ctx.consoleBuf().stats().cursor,
     mutations: ctx.mutations.stats().cursor,
     networkVersion: networkStats.version ?? ctx.network.all?.().length ?? 0,
     requestIds: new Set(ctx.network.all().map(r => r.requestId)),
+    targets: await pageTargetIds(ctx),
   };
+}
+
+/** Page targets open right now, so an action that spawns a tab can say so. */
+async function pageTargetIds(ctx) {
+  try {
+    const { targetInfos } = await ctx.conn.client.Target.getTargets();
+    return new Set(targetInfos.filter(t => t.type === "page").map(t => t.targetId));
+  } catch (_) { return null; }
 }
 
 /**
@@ -233,8 +242,22 @@ export async function consequenceOf(ctx, before, settleMs = 220, quietMs = 50) {
   out.domChanged = mutations.length > 0;
   if (mutations.length) out.domMutations = mutations.length;
 
+  // A tab the action opened is a tab the caller is NOT attached to. Silence here is
+  // how later calls end up interrogating a stale page.
+  if (before.targets) {
+    try {
+      const { targetInfos } = await ctx.conn.client.Target.getTargets();
+      const opened = targetInfos.filter(t => t.type === "page" && !before.targets.has(t.targetId));
+      if (opened.length) {
+        out.newTabs = opened.map(t => ({ url: String(t.url || "").slice(0, 140), targetId: t.targetId }));
+        out.newTabNote = "The action opened a new tab. This session is still attached to the ORIGINAL tab — "
+          + "later calls will not see the new page. list_tabs shows it; devtools_connect switches to it.";
+      }
+    } catch (_) {}
+  }
+
   // The most useful single sentence a failed interaction can produce.
-  if (!fresh.length && !logs.length && !mutations.length) {
+  if (!fresh.length && !logs.length && !mutations.length && !out.newTabs) {
     out.nothingHappened = true;
     out.note = "The page did not change, log anything, or make a request. The event was delivered — "
              + "the application simply did not react to it. Check that the control is the one that does the work, "
@@ -261,18 +284,74 @@ const BUTTONS = { left: 1, middle: 4, right: 2 };
 const MODIFIER_BITS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, shift: 8 };
 const modifierMask = list => (list || []).reduce((m, k) => m | (MODIFIER_BITS[String(k).toLowerCase()] || 0), 0);
 
+/**
+ * Measure how far a dispatched pointer actually landed from where it was aimed.
+ *
+ * Browser zoom scales the page's CSS pixels, but Input.dispatch* coordinates do not
+ * follow — at 125% zoom every point computed from getBoundingClientRect lands 20%
+ * short, silently hitting whatever is up-left of the target, with nothing in the
+ * reply saying so. No CDP metric isolates browser zoom (getLayoutMetrics ratios
+ * include the display's DPI scale), so measure instead: a trusted mouseMoved was just
+ * dispatched at (x, y); the in-page agent echoes where the page saw it, and the
+ * ratio is the correction. Returns 1 when the echo is unavailable, fresh user input
+ * interferes, or the axes disagree (a real zoom scales both equally).
+ */
+async function pointerScale(ctx, x, y) {
+  try {
+    const { result } = await ctx.conn.eval(
+      `(window.__devcdp && window.__devcdp.lastMove) ? JSON.stringify(window.__devcdp.lastMove()) : "null"`,
+      { label: "pointer calibration" });
+    const seen = JSON.parse(result?.value || "null");
+    if (!seen || typeof seen.x !== "number" || Date.now() - (seen.t || 0) > 1500) return 1;
+    if (Math.abs(seen.x - x) <= 2 && Math.abs(seen.y - y) <= 2) return 1;
+    const sx = seen.x > 4 ? x / seen.x : null;
+    const sy = seen.y > 4 ? y / seen.y : null;
+    const s = sx && sy ? (sx + sy) / 2 : (sx || sy);
+    if (!s || !Number.isFinite(s) || s < 0.2 || s > 8) return 1;
+    if (sx && sy && Math.abs(sx - sy) / s > 0.05) return 1;   // axes disagree: not zoom
+    return s;
+  } catch (_) { return 1; }
+}
+
+/**
+ * The activity panel accepts pointer events by design — it has buttons — which means
+ * a real dispatched click aimed at an app element underneath it is swallowed by the
+ * panel: reported as delivered, never seen by the application. Suppress the whole
+ * overlay's pointer events around every dispatch. The agent auto-releases after 10s
+ * in case the releasing call never arrives.
+ */
+async function overlayGuard(ctx, on) {
+  try {
+    await ctx.conn.evalQuiet(
+      `window.__devcdp && window.__devcdp.inputGuard ? window.__devcdp.inputGuard(${!!on}) : true`, 800);
+  } catch (_) {}
+}
+
 async function mouseSequence(ctx, { x, y, button = "left", clickCount = 1, modifiers = 0 }) {
   const Input = ctx.conn.client.Input;
-  const common = { x: Math.round(x), y: Math.round(y), button, modifiers, buttons: BUTTONS[button] || 1 };
+  let zoom = 1;
 
-  // A move first, always. Menus, tooltips and grids that open on hover need the
-  // pointer to have arrived before the press, and without it a click on a hover-only
-  // menu item hits whatever was there before the menu opened.
-  await Input.dispatchMouseEvent({ type: "mouseMoved", x: common.x, y: common.y, modifiers, buttons: 0 });
-  for (let i = 1; i <= clickCount; i++) {
-    await Input.dispatchMouseEvent({ ...common, type: "mousePressed", clickCount: i });
-    await Input.dispatchMouseEvent({ ...common, type: "mouseReleased", clickCount: i, buttons: 0 });
+  await overlayGuard(ctx, true);
+  try {
+    // A move first, always. Menus, tooltips and grids that open on hover need the
+    // pointer to have arrived before the press, and without it a click on a hover-only
+    // menu item hits whatever was there before the menu opened. It doubles as the
+    // calibration probe: if the page saw it land short (browser zoom ≠ 100%), scale
+    // and re-aim before anything is pressed.
+    await Input.dispatchMouseEvent({ type: "mouseMoved", x: Math.round(x), y: Math.round(y), modifiers, buttons: 0 });
+    zoom = await pointerScale(ctx, x, y);
+    const common = { x: Math.round(x * zoom), y: Math.round(y * zoom), button, modifiers, buttons: BUTTONS[button] || 1 };
+    if (zoom !== 1) {
+      await Input.dispatchMouseEvent({ type: "mouseMoved", x: common.x, y: common.y, modifiers, buttons: 0 });
+    }
+    for (let i = 1; i <= clickCount; i++) {
+      await Input.dispatchMouseEvent({ ...common, type: "mousePressed", clickCount: i });
+      await Input.dispatchMouseEvent({ ...common, type: "mouseReleased", clickCount: i, buttons: 0 });
+    }
+  } finally {
+    await overlayGuard(ctx, false);
   }
+  return { zoom };
 }
 
 defineTool({
@@ -291,10 +370,10 @@ defineTool({
   },
   async handler(args, ctx) {
     const q = await waitActionable(ctx, args, { hitTest: !args.force });
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
 
     await showPointer(ctx, q.x, q.y, q.node?.text || q.node?.tag);
-    await mouseSequence(ctx, {
+    const seq = await mouseSequence(ctx, {
       x: q.x, y: q.y, button: args.button,
       clickCount: args.click_count, modifiers: modifierMask(args.modifiers),
     });
@@ -307,7 +386,14 @@ defineTool({
       path: q.path,
       ...(q.found > 1 ? { matched: q.found, note: `${q.found} elements matched; used nth:${args.nth}.`, candidates: q.candidates } : {}),
       ...(q.aimedAt === "offset" ? { note: "The centre was covered, so an offset point inside the element was used." } : {}),
-      ...(args.force ? { forced: true, warning: "Hit-testing was skipped — this may have clicked something on top of the target." } : {}),
+      ...(args.force ? {
+        forced: true,
+        warning: q.hit
+          ? "Hit-testing was skipped and ANOTHER element is at the click point — the event went to actuallyHit, not the requested target."
+          : "Hit-testing was skipped — this may have clicked something on top of the target.",
+      } : {}),
+      ...(q.hit ? { actuallyHit: q.hit, actuallyHitPath: q.hitPath } : {}),
+      ...(seq.zoom !== 1 ? { pageZoom: +seq.zoom.toFixed(3), note2: "Page zoom is not 100%; coordinates were corrected for it." } : {}),
       caused: await consequenceOf(ctx, before),
     };
   },
@@ -323,13 +409,27 @@ defineTool({
   args: { ...TARGET_ARGS },
   async handler(args, ctx) {
     const q = await waitActionable(ctx, args);
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     await showPointer(ctx, q.x, q.y, q.node?.text || q.node?.tag);
+    // Guard goes on and STAYS on: releasing it would put the panel back into the
+    // hit-test, recomputing :hover and closing the very menu this hover opened.
+    // The agent auto-releases after 10s; the next dispatch releases it sooner.
+    await overlayGuard(ctx, true);
     await ctx.conn.client.Input.dispatchMouseEvent({
       type: "mouseMoved", x: Math.round(q.x), y: Math.round(q.y), buttons: 0,
     });
+    const zoom = await pointerScale(ctx, q.x, q.y);
+    if (zoom !== 1) {
+      await ctx.conn.client.Input.dispatchMouseEvent({
+        type: "mouseMoved", x: Math.round(q.x * zoom), y: Math.round(q.y * zoom), buttons: 0,
+      });
+    }
     ctx.recordActivity("interaction", { action: "hover", element: q.node });
-    return { hovering: q.node, at: { x: Math.round(q.x), y: Math.round(q.y) }, caused: await consequenceOf(ctx, before, 300) };
+    return {
+      hovering: q.node, at: { x: Math.round(q.x), y: Math.round(q.y) },
+      ...(zoom !== 1 ? { pageZoom: +zoom.toFixed(3) } : {}),
+      caused: await consequenceOf(ctx, before, 300),
+    };
   },
 });
 
@@ -360,22 +460,29 @@ defineTool({
       nth: 0, frame: args.frame, timeout_ms: args.timeout_ms,
     });
 
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     const Input = ctx.conn.client.Input;
-    const round = n => Math.round(n);
 
-    await Input.dispatchMouseEvent({ type: "mouseMoved", x: round(from.x), y: round(from.y), buttons: 0 });
-    await Input.dispatchMouseEvent({ type: "mousePressed", x: round(from.x), y: round(from.y), button: "left", buttons: 1, clickCount: 1 });
+    await overlayGuard(ctx, true);
+    try {
+      await Input.dispatchMouseEvent({ type: "mouseMoved", x: Math.round(from.x), y: Math.round(from.y), buttons: 0 });
+      const zoom = await pointerScale(ctx, from.x, from.y);
+      const round = n => Math.round(n * zoom);
+      if (zoom !== 1) await Input.dispatchMouseEvent({ type: "mouseMoved", x: round(from.x), y: round(from.y), buttons: 0 });
+      await Input.dispatchMouseEvent({ type: "mousePressed", x: round(from.x), y: round(from.y), button: "left", buttons: 1, clickCount: 1 });
 
-    for (let i = 1; i <= args.steps; i++) {
-      const t = i / args.steps;
-      await Input.dispatchMouseEvent({
-        type: "mouseMoved", button: "left", buttons: 1,
-        x: round(from.x + (to.x - from.x) * t),
-        y: round(from.y + (to.y - from.y) * t),
-      });
+      for (let i = 1; i <= args.steps; i++) {
+        const t = i / args.steps;
+        await Input.dispatchMouseEvent({
+          type: "mouseMoved", button: "left", buttons: 1,
+          x: round(from.x + (to.x - from.x) * t),
+          y: round(from.y + (to.y - from.y) * t),
+        });
+      }
+      await Input.dispatchMouseEvent({ type: "mouseReleased", x: round(to.x), y: round(to.y), button: "left", buttons: 0, clickCount: 1 });
+    } finally {
+      await overlayGuard(ctx, false);
     }
-    await Input.dispatchMouseEvent({ type: "mouseReleased", x: round(to.x), y: round(to.y), button: "left", buttons: 0, clickCount: 1 });
 
     ctx.conn.setBadge("dragged", "busy");
     ctx.recordActivity("interaction", { action: "drag", from: from.node, to: to.node });
@@ -401,7 +508,7 @@ defineTool({
   },
   async handler(args, ctx) {
     const context = contextFor(ctx, args.frame);
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     const hasTarget = !!(args.selector || args.text || args.testid);
 
     let result;
@@ -511,7 +618,7 @@ defineTool({
       focused = q.node;
     }
 
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     const mods = modifierMask(args.modifiers);
     for (let i = 0; i < args.times; i++) await pressKey(ctx, args.key, args.keycode, args.key, args.code, mods);
 
@@ -573,7 +680,7 @@ defineTool({
   },
   async handler(args, ctx) {
     const q = await waitActionable(ctx, args, { hitTest: false });
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     const context = contextFor(ctx, args.frame);
 
     const res = await evalJson(ctx,
@@ -622,7 +729,7 @@ defineTool({
   },
   async handler(args, ctx) {
     const q = await waitActionable(ctx, args, { hitTest: false });
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     const Input = ctx.conn.client.Input;
 
     await ctx.conn.eval(
@@ -673,7 +780,7 @@ defineTool({
   },
   async handler(args, ctx) {
     const q = await waitActionable(ctx, args, { hitTest: false });
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     const context = contextFor(ctx, args.frame);
 
     // ── native <select>: set it properly, no clicking needed ──
@@ -788,7 +895,7 @@ defineTool({
                note: "Already in the requested state, so nothing was clicked." };
     }
 
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     await showPointer(ctx, q.x, q.y, q.node?.text || "checkbox");
     await mouseSequence(ctx, { x: q.x, y: q.y });
 
@@ -833,7 +940,7 @@ defineTool({
         + "dom_query('input[type=file]', {visible_only:false}) finds them.");
     }
 
-    const before = markBefore(ctx);
+    const before = await markBefore(ctx);
     try {
       await ctx.conn.client.DOM.setFileInputFiles({ nodeId, files: args.files });
     } catch (e) {
