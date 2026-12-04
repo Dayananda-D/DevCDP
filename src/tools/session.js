@@ -82,9 +82,14 @@ defineTool({
 defineTool({
   name: "session_start",
   destructive: false,
+  // The plan is pure server-side state; requiring a live browser forced an awkward
+  // ordering where the agent had to launch Chrome before it could even state its plan.
+  // The panel fills in by itself at the next connect.
+  needsClient: false,
   description:
     "Start the structured DevCDP side-panel session. Provide the predefined Goal and Expectation fields, then "
-    + "provide the model's variable ordered Plan as steps. Pass session_name (your conversation title) if you "
+    + "provide the model's variable ordered Plan as steps. Works before a browser is connected — the panel "
+    + "populates at the next devtools_connect. Pass session_name (your conversation title) if you "
     + "did not already pass it to devtools_connect.",
   args: {
     goal:  { type: "string", description: "What you are trying to find out or prove.", required: true },
@@ -114,7 +119,7 @@ defineTool({
       currentStepIdx: 0, pendingAsk: null, tools: [],
     });
     ctx.recordActivity("session_start", { goal: args.goal, stepCount: args.steps.length });
-    ctx.conn.setBadge(`session: ${args.goal}`.slice(0, 90), null);
+    try { ctx.conn.setBadge(`session: ${args.goal}`.slice(0, 90), null)?.catch?.(() => {}); } catch (_) {}
 
     const first = ctx.session.steps[0];
     return {

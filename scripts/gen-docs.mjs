@@ -20,7 +20,7 @@ const GROUPS = [
     "`page_reload` is often the first thing to reach for: console and network capture start at attach, so a reload replays the page with DevCDP watching. `page_interrupt` is the only thing that frees a page whose main thread is blocked."],
   ["Console", ["console_get_logs", "console_evaluate", "runtime_evaluate_many", "console_clear"],
     "Chrome does not replay console history to a debugger that attaches later, so anything logged before attach is gone — reproduce it, or reload."],
-  ["Network", ["network_get_requests", "network_wait_for_request", "network_get_response_body", "network_clear"],
+  ["Network", ["network_get_requests", "network_wait_for_request", "network_get_messages", "network_get_response_body", "network_clear"],
     "Response bodies are opt-in because they are large, and Chrome discards them on navigation — read them while the page is still on the same document."],
   ["DOM", ["dom_query", "dom_list_frames", "dom_get_html", "dom_get_mutations", "dialog_detect"],
     "If a selector finds nothing, the content is often in an iframe: `dom_list_frames` will show it and `frame:'all'` will search it. Dialog detection is structural, so it works regardless of UI framework."],

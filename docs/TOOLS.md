@@ -2,7 +2,7 @@
 
 **Generated from the tool registry — do not edit by hand.** Run `npm run docs` after changing a tool.
 
-75 tools. Every one is callable by name over MCP; the arguments below are exactly what the
+76 tools. Every one is callable by name over MCP; the arguments below are exactly what the
 server validates, with the defaults it applies.
 Every tool also accepts optional coordination metadata: `agent_id`, `request_id`, and `lease_id`; these are omitted from individual schemas to keep the tool surface compact.
 
@@ -173,6 +173,8 @@ Arguments:
   - `cursor` · *number* · default `0` — Return only entries with seq greater than this. 0 for everything held.
   - `since` · *string* — ISO timestamp lower bound.
   - `limit` · *number* · default `30` — Maximum entries to return (most recent first in the buffer order).
+  - `exclude` · *string* — Drop entries whose text contains this substring (case-insensitive) — for silencing a chatty source such as a heartbeat or trace logger that would otherwise fill the limit and hide real errors.
+  - `dedupe` · *boolean* · default `true` — Collapse identical repeated messages into one entry with a `repeats` count, so a message logged 400 times costs one slot instead of the whole limit. On by default.
   - `include_agent` · *boolean* · default `false` — Include DevCDP's own diagnostics, normally hidden so they cannot be mistaken for app errors.
   - `clear` · *boolean* · default `false` — Empty the buffer after reading.
 
@@ -235,7 +237,7 @@ Arguments:
 
 ### `network_wait_for_request`
 
-Block until a request whose URL contains url_filter completes, then return it. Event driven, so there is no polling. Call this immediately AFTER triggering the action, or pass a filter that has not fired yet — a request that already completed is returned straight away. Gives up after timeout_ms and tells you so.
+Block until a request whose URL contains url_filter completes, then return it. Event driven, so there is no polling. Arm-at-action: note nextSeq from network_get_requests BEFORE triggering, then pass since_seq here — a matching request that fired in the same tick as the trigger still satisfies the wait, and older traffic cannot satisfy it by accident. Without since_seq, any already-completed match is returned straight away. Gives up after timeout_ms and tells you so.
 
 Arguments:
 
@@ -243,6 +245,20 @@ Arguments:
   - `method` · *string* — Also require this HTTP method.
   - `timeout_ms` · *number* · default `15000` — Give up after this long.
   - `allow_existing` · *boolean* · default `true` — Satisfy immediately from an already-completed matching request.
+  - `since_seq` · *number* — Only satisfy from requests recorded after this point — the nextSeq value network_get_requests returned before you triggered the action. Closes the armed-too-late race without excluding same-tick requests.
+
+*Read-only.*
+
+### `network_get_messages`
+
+Per-message traffic on streaming connections captured since attach: SSE (EventSource) events and WebSocket frames, each with its timestamp, direction and payload. This is the tool for 'how many messages arrived, when, and what was in them' — counting duplicates, proving ordering — without wrapping the client's handler in the page. Pass cursor=nextCursor from a previous call to get only what is new.
+
+Arguments:
+
+  - `kind` · *string* · default `"all"` · one of `all`, `sse`, `ws` — Only this traffic: 'sse' events, 'ws' frames (both directions), or everything.
+  - `url_filter` · *string* — Only messages on connections whose URL contains this substring.
+  - `cursor` · *number* · default `0` — Return only entries with seq greater than this. 0 for everything held.
+  - `limit` · *number* · default `50` — Maximum messages to return (newest kept).
 
 *Read-only.*
 
@@ -893,7 +909,7 @@ Arguments:
 
 ### `session_start`
 
-Start the structured DevCDP side-panel session. Provide the predefined Goal and Expectation fields, then provide the model's variable ordered Plan as steps. Pass session_name (your conversation title) if you did not already pass it to devtools_connect.
+Start the structured DevCDP side-panel session. Provide the predefined Goal and Expectation fields, then provide the model's variable ordered Plan as steps. Works before a browser is connected — the panel populates at the next devtools_connect. Pass session_name (your conversation title) if you did not already pass it to devtools_connect.
 
 Arguments:
 
@@ -905,7 +921,7 @@ Arguments:
   - `session_id` · *string* — AI client's conversation/session ID, for example 'Made2Manage-E6'.
   - `session_topic` · *string* — AI client's human-readable topic or task description.
 
-*Changes only DevCDP state.*
+*Changes only DevCDP state; works without an attached tab.*
 
 ### `session_step_done`
 

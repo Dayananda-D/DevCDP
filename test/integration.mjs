@@ -1383,6 +1383,94 @@ try {
       });
   });
 
+  await check("repeated identical logs collapse so real errors fit the limit (FDBK-15)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      for (var i = 0; i < 40; i++) console.log('[heartbeat] trace ping');
+      console.error('the one real failure');
+      'ok'` });
+    await sleep(300);
+    const res = await call(ctx, "console_get_logs", { limit: 10 });
+    const texts = res.logs.map(l => String(l.text));
+    assert.ok(texts.some(t => t.includes("the one real failure")),
+      `the error must survive the heartbeat flood, got: ${JSON.stringify(texts)}`);
+    const hb = res.logs.find(l => String(l.text).includes("[heartbeat]"));
+    assert.ok(hb && hb.repeats >= 39, `the flood must collapse to one entry with repeats, got ${JSON.stringify(hb)}`);
+
+    const excluded = await call(ctx, "console_get_logs", { limit: 10, exclude: "[heartbeat]" });
+    assert.ok(!excluded.logs.some(l => String(l.text).includes("[heartbeat]")), "exclude must drop the chatty source");
+  });
+
+  await check("a blocked click names the dialog, not just an anonymous backdrop (FDBK-14)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var mask = document.createElement('div');
+      mask.id = 'x-mask';
+      mask.style.cssText = 'position:fixed;inset:0;z-index:2147480000;background:rgba(0,0,0,.3)';
+      var dlg = document.createElement('div');
+      dlg.setAttribute('role', 'alertdialog');
+      dlg.style.cssText = 'position:fixed;top:40%;left:40%;background:#fff;padding:20px;z-index:2147480001';
+      dlg.innerHTML = '<h2>Confirm removal</h2><p>Remove order 41?</p><button>Remove</button><button>Cancel</button>';
+      document.body.appendChild(mask); document.body.appendChild(dlg); 'ok'` });
+
+    await assert.rejects(
+      () => call(ctx, "ui_click", { testid: "save-order", timeout_ms: 600 }),
+      e => {
+        assert.equal(e.details.reason, "covered");
+        assert.ok(e.details.dialogOpen, `the open dialog must be named, got ${JSON.stringify(e.details)}`);
+        assert.match(String(e.details.dialogOpen.title || e.details.dialogOpen.message), /Confirm removal|Remove order/);
+        assert.ok(e.details.dialogOpen.buttons.includes("Remove"), "its buttons must be listed");
+        return true;
+      });
+    await call(ctx, "console_evaluate", { expression:
+      "document.getElementById('x-mask').remove(); document.querySelector('[role=alertdialog]').remove(); 'ok'" });
+  });
+
+  await check("since_seq arms a wait at the action, not after it (FDBK-18)", async () => {
+    await call(ctx, "console_evaluate", { expression: "fetch('/api/orders'); 'ok'" });
+    await until(async () => {
+      const n = await call(ctx, "network_get_requests", { url_filter: "/api/orders", limit: 1 });
+      return n.requests.length ? n : null;
+    }, { what: "the first orders request" });
+
+    // Arm: note the cursor, THEN trigger. The pre-existing completed request must
+    // not satisfy the wait; the one fired after the cursor must.
+    const armed = (await call(ctx, "network_get_requests", { limit: 1 })).nextSeq;
+    await call(ctx, "console_evaluate", { expression: "fetch('/api/orders?after-arm=1'); 'ok'" });
+    const res = await call(ctx, "network_wait_for_request", { url_filter: "/api/orders", since_seq: armed, timeout_ms: 8000 });
+    assert.match(res.matched.url, /after-arm=1/, "only the post-arm request may satisfy the wait");
+  });
+
+  await check("SSE traffic is captured per message (FDBK-17)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      window.__sseDone = false;
+      var es = new EventSource('/api/stream');
+      var got = 0;
+      es.addEventListener('tick', function(){ if (++got >= 3) { es.close(); window.__sseDone = true; } });
+      es.onerror = function(){ es.close(); window.__sseDone = true; };
+      'ok'` });
+    await until(async () => {
+      const v = await call(ctx, "console_evaluate", { expression: "window.__sseDone" });
+      return v.value === true ? v : null;
+    }, { what: "the SSE stream to finish" });
+
+    const res = await call(ctx, "network_get_messages", { kind: "sse", url_filter: "/api/stream" });
+    assert.ok(res.count >= 3, `all three events must be captured per message, got ${res.count}`);
+    assert.equal(res.messages[0].eventName, "tick");
+    assert.match(res.messages[0].data, /"n":1/);
+  });
+
+  await check("session_start works before any browser is connected (FDBK-21)", async () => {
+    const bare = createContext({ port: 65000, memoryDir, badge: false });
+    bare.conn = new Connection(bare);
+    try {
+      const res = await call(bare, "session_start", {
+        goal: "plan before launch", expectation: "the plan is staged server-side",
+        steps: [{ id: "s1", description: "launch the browser" }],
+      });
+      assert.equal(res.started, true, "the plan must be stageable with no browser");
+      assert.equal(res.totalSteps, 1);
+    } finally { bare.registry.releaseAll(); }
+  });
+
   await check("page_reload(clear_state) wipes origin storage and service workers (FDBK-4)", async () => {
     await call(ctx, "console_evaluate", { expression:
       "localStorage.setItem('_ext:stale-bundle-cache', 'yesterday'); 'ok'" });

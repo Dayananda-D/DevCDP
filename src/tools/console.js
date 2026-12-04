@@ -18,6 +18,12 @@ defineTool({
     cursor: { type: "number", description: "Return only entries with seq greater than this. 0 for everything held.", default: 0 },
     since:  { type: "string", description: "ISO timestamp lower bound." },
     limit:  { type: "number", description: "Maximum entries to return (most recent first in the buffer order).", default: 30, min: 1, max: 500 },
+    exclude: { type: "string", description:
+      "Drop entries whose text contains this substring (case-insensitive) — for silencing a chatty source such as "
+      + "a heartbeat or trace logger that would otherwise fill the limit and hide real errors." },
+    dedupe: { type: "boolean", description:
+      "Collapse identical repeated messages into one entry with a `repeats` count, so a message logged 400 times "
+      + "costs one slot instead of the whole limit. On by default.", default: true },
     include_agent: { type: "boolean", description: "Include DevCDP's own diagnostics, normally hidden so they cannot be mistaken for app errors.", default: false },
     clear:  { type: "boolean", description: "Empty the buffer after reading.", default: false },
   },
@@ -34,6 +40,31 @@ defineTool({
       logs = logs.filter(l => norm(l.level) === want);
     }
     if (!args.include_agent) logs = logs.filter(l => l.source !== "devcdp-agent");
+    if (args.exclude) {
+      const ex = args.exclude.toLowerCase();
+      logs = logs.filter(l => !String(l.text || "").toLowerCase().includes(ex));
+    }
+
+    // Dedupe BEFORE the limit, or 446 identical heartbeat lines hide the two real
+    // errors behind "omitted" — the field failure this exists to prevent.
+    let collapsed = 0;
+    if (args.dedupe) {
+      const byKey = new Map();
+      for (const l of logs) {
+        const key = norm(l.level) + "\u0000" + String(l.text || "");
+        const prev = byKey.get(key);
+        if (prev) {
+          prev.repeats = (prev.repeats || 1) + 1;
+          prev.lastTimestamp = l.timestamp;
+          prev.seq = l.seq;               // the entry counts as its newest occurrence
+          byKey.delete(key); byKey.set(key, prev);
+          collapsed++;
+        } else {
+          byKey.set(key, { ...l });
+        }
+      }
+      logs = [...byKey.values()];
+    }
 
     const total = logs.length;
     logs = logs.slice(-args.limit);
@@ -42,6 +73,7 @@ defineTool({
     return {
       nextCursor: buf.seq,
       count: logs.length,
+      ...(collapsed ? { deduped: collapsed, dedupeNote: `${collapsed} repeated message(s) collapsed into their first entry (repeats says how many). Pass dedupe:false for the raw stream.` } : {}),
       ...(total > logs.length ? { omitted: total - logs.length, note: `${total} matched; showing the newest ${logs.length}. Raise limit or use cursor paging.` } : {}),
       ...(nothingNew ? { noChange: true } : {}),
       ...(stats.dropped ? { evicted: stats.dropped, evictionNote: stats.note } : {}),

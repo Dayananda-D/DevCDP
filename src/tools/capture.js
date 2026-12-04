@@ -197,6 +197,9 @@ defineTool({
       },
       ...(element ? { element } : {}),
       overlayHidden: args.hide_overlay,
+      ...(args.hide_overlay
+        ? { overlayNote: "DevCDP's own panel and badge are NOT in this image. Verifying the overlay itself? Pass hide_overlay:false." }
+        : {}),
       // Chrome draws this itself, above the page, and no DOM change can remove it —
       // so a screenshot taken at a breakpoint has a banner in it that is not the app's.
       ...(ctx.pause.active

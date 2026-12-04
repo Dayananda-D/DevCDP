@@ -38,6 +38,10 @@ export function createContext(overrides = {}) {
     network:   new NetworkStore(cfg.networkBufferSize),
     mutations: new RingBuffer(cfg.mutationBufferSize),
     activity:  new RingBuffer(cfg.activityBufferSize),
+    // Per-message streaming traffic: SSE events and WebSocket frames. Proving a
+    // duplicate-notification bug used to mean wrapping the client's handler in-page.
+    streams:   new RingBuffer(cfg.streamBufferSize),
+    wsUrls:    new Map(),    // WebSocket requestId → url, for labelling frames
     // What the human did, kept separately from the general timeline so the model
     // can read it with a cursor whether or not it ever asked for help.
     userActions: new RingBuffer(200),

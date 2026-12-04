@@ -204,9 +204,13 @@ const DEFAULTS = {
   // ── limits ──
   maxAgentsPerSession: 32,
   consoleBufferSize: 2000,
-  networkBufferSize: 500,
+  // 500 held minutes of a busy app's traffic and evicted exactly the requests a
+  // session was trying to reconstruct (field report: evicted 1458 at capacity 500).
+  networkBufferSize: 1500,
   mutationBufferSize: 400,
   activityBufferSize: 800,
+  streamBufferSize: 1000,          // per-message SSE events and WebSocket frames
+  maxStreamMessageBytes: 2048,     // stored per stream message; full data never kept
 };
 
 const ENV_MAP = {

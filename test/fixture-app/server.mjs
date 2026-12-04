@@ -162,6 +162,12 @@ export function startFixture(port = 0) {
         + `<body style="font:14px system-ui;padding:24px"><h1>Opened by the app</h1>`
         + `<button id="in-popup" data-testid="in-popup">Act</button></body></html>`);
     if (url === "/api/orders")                return send(200, "application/json", JSON.stringify({ count: 2, orders: [{ id: 41 }, { id: 42 }] }));
+    if (url === "/api/stream") {
+      // Three SSE events then done — enough to prove per-message capture.
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      for (let i = 1; i <= 3; i++) res.write(`event: tick\nid: ${i}\ndata: {"n":${i}}\n\n`);
+      return setTimeout(() => res.end(), 150);
+    }
     if (url === "/api/broken")                return send(500, "application/json", JSON.stringify({ error: "staged failure" }));
     if (url === "/openapi.json")
       return send(200, "application/json", JSON.stringify({

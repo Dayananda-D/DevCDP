@@ -31,7 +31,9 @@ export async function listPageTargets(host, port) {
   } catch (e) {
     fail(CODES.CHROME_UNREACHABLE,
       `Chrome is not reachable at ${host}:${port}.`,
-      `Start it with --remote-debugging-port=${port} (use debug-chrome.bat), then retry. Check http://${host}:${port}/json/version.`,
+      `Start it with --remote-debugging-port=${port} (use debug-chrome.bat), then retry — and if it starts with no `
+      + `tabs, pass target:'new'. Or skip both steps: devtools_connect(browser:'new') launches a debug Chrome itself. `
+      + `Check http://${host}:${port}/json/version.`,
       { cause: e.message });
   }
   // A successful listing is the only moment we can tell that a claimed tab has been
@@ -97,7 +99,7 @@ export async function pickTarget({ host, port, target = "visible", excludeIds = 
   if (!pages.length) {
     fail(CODES.NO_TARGET,
       `Chrome at ${host}:${port} has no debuggable page tabs.`,
-      "Open your app in the debug Chrome window first, then retry.");
+      "Open your app in the debug Chrome window first — or pass target:'new' and DevCDP opens a tab itself.");
   }
 
   const free     = pages.filter(t => !excludeIds.has(t.id));

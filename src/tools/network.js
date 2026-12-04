@@ -8,6 +8,27 @@
 import { defineTool } from "../core/tools.js";
 import { CODES, fail } from "../core/errors.js";
 
+/**
+ * Does this "text" look like compressed or binary data that was not decoded?
+ * Pages of mojibake cost context and say nothing; one line saying "this is not
+ * text" beats all of them.
+ */
+function binaryNote(text, mimeType, resHeaders) {
+  if (!text) return null;
+  const sample = String(text).slice(0, 2000);
+  let unprintable = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const c = sample.charCodeAt(i);
+    if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 0xfffd) unprintable++;
+  }
+  const ratio = unprintable / sample.length;
+  if (ratio < 0.1) return null;
+  const enc = resHeaders?.["content-encoding"] || resHeaders?.["Content-Encoding"];
+  return `Body appears compressed or binary (${Math.round(ratio * 100)}% unprintable characters`
+       + `${enc ? `; content-encoding: ${enc}` : ""}${mimeType ? `; mime: ${mimeType}` : ""}) — `
+       + "this is not readable text, and decoding it here would be garbage in, garbage out.";
+}
+
 /** Clip to a UTF-8 byte budget without splitting a character. */
 function byteClip(str, maxBytes) {
   if (!str || !maxBytes || maxBytes <= 0) return { text: str, clipped: false };
@@ -70,9 +91,11 @@ defineTool({
             item.body = "(binary)";
             item.bodyBase64Bytes = Buffer.from(body || "", "base64").length;
           } else {
+            const garbled = binaryNote(body, r.mimeType, r._resHeaders);
             const clip = byteClip(body, args.max_body_bytes);
-            item.body = clip.text;
-            if (clip.clipped) item.bodyClipped = `showing ${clip.shownBytes} of ${clip.totalBytes} bytes — raise max_body_bytes or use network_get_response_body`;
+            item.body = garbled ? clip.text.slice(0, 200) : clip.text;
+            if (garbled) item.bodyNote = garbled;
+            else if (clip.clipped) item.bodyClipped = `showing ${clip.shownBytes} of ${clip.totalBytes} bytes — raise max_body_bytes or use network_get_response_body`;
           }
         } catch (e) {
           item.bodyUnavailable = `Chrome no longer holds this body (${e.message}). Bodies are discarded on navigation.`;
@@ -86,6 +109,9 @@ defineTool({
       count: out.length,
       matched,
       held: totalHeld,
+      // The arm-at-action cursor: note it BEFORE triggering, then pass it to
+      // network_wait_for_request as since_seq.
+      nextSeq: stats.nextSeq,
       requests: out,
       ...(matched > out.length ? { note: `${matched} matched; showing ${out.length}. Use offset to page further back.` } : {}),
       ...(stats.dropped ? { evicted: stats.dropped, evictionNote: stats.note } : {}),
@@ -98,13 +124,18 @@ defineTool({
   readOnly: true,
   description:
     "Block until a request whose URL contains url_filter completes, then return it. Event driven, so there is no "
-    + "polling. Call this immediately AFTER triggering the action, or pass a filter that has not fired yet — a "
-    + "request that already completed is returned straight away. Gives up after timeout_ms and tells you so.",
+    + "polling. Arm-at-action: note nextSeq from network_get_requests BEFORE triggering, then pass since_seq here — "
+    + "a matching request that fired in the same tick as the trigger still satisfies the wait, and older traffic "
+    + "cannot satisfy it by accident. Without since_seq, any already-completed match is returned straight away. "
+    + "Gives up after timeout_ms and tells you so.",
   args: {
     url_filter: { type: "string", description: "Substring the request URL must contain.", required: true },
     method:     { type: "string", description: "Also require this HTTP method." },
     timeout_ms: { type: "number", description: "Give up after this long.", default: 15000, min: 100, max: 120000 },
     allow_existing: { type: "boolean", description: "Satisfy immediately from an already-completed matching request.", default: true },
+    since_seq:  { type: "number", description:
+      "Only satisfy from requests recorded after this point — the nextSeq value network_get_requests returned "
+      + "before you triggered the action. Closes the armed-too-late race without excluding same-tick requests.", min: 0 },
   },
   // Waits on purpose: the backstop must sit above the caller's own ceiling.
   deadlineFor: args => args.timeout_ms + 5000,
@@ -113,6 +144,7 @@ defineTool({
       const done = ctx.network.all().filter(r =>
         r.url.includes(args.url_filter) &&
         (!args.method || r.method === args.method.toUpperCase()) &&
+        (args.since_seq == null || (r.seq ?? 0) > args.since_seq) &&
         (r.status != null || r.error));
       if (done.length) {
         return { matched: ctx.conn.publicRequest(done[done.length - 1]), source: "already-completed", waitedMs: 0 };
@@ -128,6 +160,7 @@ defineTool({
       const waiter = {
         filter: args.url_filter,
         method: args.method ? args.method.toUpperCase() : null,
+        sinceSeq: args.since_seq ?? null,
         resolve,
         timer: setTimeout(() => {
           const i = ctx.waiters.indexOf(waiter);
@@ -180,14 +213,16 @@ defineTool({
         const buf = Buffer.from(body || "", "base64");
         return { url: known?.url || null, base64Encoded: true, bytes: buf.length, body: "(binary — not decoded)" };
       }
+      const garbled = binaryNote(body, known?.mimeType, known?._resHeaders);
       const clip = byteClip(body, args.max_body_bytes);
       return {
         url: known?.url || null,
         status: known?.status ?? null,
         mimeType: known?.mimeType || null,
         base64Encoded: false,
-        body: clip.text,
-        ...(clip.clipped ? { clipped: true, shownBytes: clip.shownBytes, totalBytes: clip.totalBytes } : {}),
+        body: garbled ? clip.text.slice(0, 200) : clip.text,
+        ...(garbled ? { bodyNote: garbled } : {}),
+        ...(!garbled && clip.clipped ? { clipped: true, shownBytes: clip.shownBytes, totalBytes: clip.totalBytes } : {}),
       };
     } catch (e) {
       fail(CODES.IO_FAILED, `Chrome could not return that body: ${e.message}`,
@@ -195,6 +230,44 @@ defineTool({
           ? "The page has probably navigated since. Re-trigger the request and read the body before navigating."
           : "That requestId is not in the buffer — call network_get_requests first.");
     }
+  },
+});
+
+defineTool({
+  name: "network_get_messages",
+  readOnly: true,
+  description:
+    "Per-message traffic on streaming connections captured since attach: SSE (EventSource) events and WebSocket "
+    + "frames, each with its timestamp, direction and payload. This is the tool for 'how many messages arrived, "
+    + "when, and what was in them' — counting duplicates, proving ordering — without wrapping the client's handler "
+    + "in the page. Pass cursor=nextCursor from a previous call to get only what is new.",
+  args: {
+    kind:       { type: "string", description: "Only this traffic: 'sse' events, 'ws' frames (both directions), or everything.", enum: ["all", "sse", "ws"], default: "all" },
+    url_filter: { type: "string", description: "Only messages on connections whose URL contains this substring." },
+    cursor:     { type: "number", description: "Return only entries with seq greater than this. 0 for everything held.", default: 0 },
+    limit:      { type: "number", description: "Maximum messages to return (newest kept).", default: 50, min: 1, max: 500 },
+  },
+  async handler(args, ctx) {
+    let msgs = ctx.streams.since(args.cursor);
+    if (args.kind === "sse") msgs = msgs.filter(m => m.kind === "sse");
+    if (args.kind === "ws")  msgs = msgs.filter(m => m.kind.startsWith("ws"));
+    if (args.url_filter)     msgs = msgs.filter(m => (m.url || "").includes(args.url_filter));
+
+    const total = msgs.length;
+    msgs = msgs.slice(-args.limit);
+    const stats = ctx.streams.stats();
+
+    return {
+      nextCursor: ctx.streams.seq,
+      count: msgs.length,
+      ...(total > msgs.length ? { omitted: total - msgs.length, note: `${total} matched; showing the newest ${msgs.length}. Raise limit or use cursor paging.` } : {}),
+      ...(stats.dropped ? { evicted: stats.dropped, evictionNote: `${stats.dropped} older messages evicted (buffer holds ${ctx.cfg.streamBufferSize} — raise streamBufferSize in settings)` } : {}),
+      messages: msgs,
+      ...(total === 0 && args.cursor === 0 ? {
+        emptyNote: "No streaming messages captured. Capture starts at attach — reload or re-trigger to observe the "
+                 + "connection opening. Plain fetch/XHR responses are in network_get_requests, not here.",
+      } : {}),
+    };
   },
 });
 

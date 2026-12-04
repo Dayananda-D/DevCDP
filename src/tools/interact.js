@@ -148,12 +148,30 @@ async function waitActionable(ctx, args, opts = {}) {
     detached: ["The element left the DOM while we were waiting.", "The screen re-rendered. Locate it again after the render settles."],
   }[last.why] || ["It never became actionable.", "Raise timeout_ms, or check the screen state with dom_query."];
 
+  // An anonymous backdrop (div.x-mask) is a 15-minute misdiagnosis; the dialog behind
+  // it is one line. The agent's structural scan is already on the page — ask it now,
+  // while the dialog still exists, rather than leaving that to a follow-up call that
+  // may come after the backdrop is destroyed.
+  let dialog = null;
+  if (last.why === "covered") {
+    try {
+      const raw = await ctx.conn.evalQuiet(
+        `(window.__devcdp && window.__devcdp.scanDialogs) ? JSON.stringify(window.__devcdp.scanDialogs()) : "null"`, 1500);
+      const ds = JSON.parse(raw || "null");
+      if (Array.isArray(ds) && ds.length) dialog = ds[0];
+    } catch (_) {}
+  }
+
   fail(CODES.TIMEOUT,
     `${describeTarget(args)} was found but never became actionable within ${args.timeout_ms}ms — ${why[0]}`,
-    why[1],
+    dialog
+      ? `A dialog is open: "${(dialog.title || dialog.message || "untitled").slice(0, 120)}". Dismiss it first — `
+        + ((dialog.buttons || []).length ? `its buttons are: ${dialog.buttons.join(", ")}.` : "no buttons found; try ui_press(key:'Escape').")
+      : why[1],
     {
       reason: last.why, matched: last.found, element: last.node, at: last.rect,
       ...(last.blockedBy ? { blockedBy: last.blockedBy } : {}),
+      ...(dialog ? { dialogOpen: { title: dialog.title || null, message: (dialog.message || "").slice(0, 200) || null, buttons: dialog.buttons || [] } } : {}),
       ...(last.candidates ? { candidates: last.candidates } : {}),
       polls,
     });
