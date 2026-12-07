@@ -27,7 +27,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 try {
-  const raw = fs.readFileSync(0, "utf8");
+  // Strip a UTF-8 BOM: some shells (Windows PowerShell among them) prepend one
+  // when piping, and JSON.parse refuses it.
+  const raw = fs.readFileSync(0, "utf8").replace(/^﻿/, "");
   const evt = JSON.parse(raw || "{}");
 
   // Claude Code's TodoWrite: tool_input.todos = [{ content, status, activeForm }].
