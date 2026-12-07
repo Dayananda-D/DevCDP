@@ -138,6 +138,37 @@ default profile).
 `devcdp_settings` shows every value and where it came from, which is the quickest
 way to check a change actually took effect.
 
+### Mirror the assistant's own plan into the panel
+
+The side panel can show a plan, but it only knows what the model tells it — and
+models keep their *own* todo tool updated far more reliably than any tool they have
+to remember to call. A small hook closes that gap: wire `scripts/plan-hook.mjs` as a
+post-tool-use hook on your client's plan tool, and DevCDP mirrors the plan into the
+panel after every tool call — new steps, progress, completions, with no change to
+how the assistant works.
+
+For Claude Code, add to `~/.claude/settings.json` (or a project's
+`.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "TodoWrite",
+        "hooks": [
+          { "type": "command", "command": "node \"<path-to-devcdp>/scripts/plan-hook.mjs\"" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+An explicit plan the model stages with `session_start` always outranks the mirror;
+`session_end` hands the panel back to it. Turn the mirror off with
+`adoptClientPlan: false` in your settings.
+
 ---
 
 ## Several people, or several agents

@@ -19,13 +19,15 @@ import { liveClaims, releaseClaimFile, reapClosedTabs } from "../src/cdp/registr
 import { getTool, resolveArgs, shape, capResponse } from "../src/core/tools.js";
 import { annotateResponse } from "../src/server.js";
 
+import { execFileSync } from "child_process";
+
 import "../src/tools/connect.js";
 import "../src/tools/console.js";
 import "../src/tools/network.js";
 import "../src/tools/dom.js";
 import "../src/tools/sources.js";
 import "../src/tools/debugger.js";
-import "../src/tools/session.js";
+import { adoptExternalPlan, planFileFor } from "../src/tools/session.js";
 import "../src/tools/memory.js";
 import "../src/tools/discover.js";
 import "../src/tools/settings.js";
@@ -1515,6 +1517,56 @@ try {
       assert.equal(stale.value, "ignored", "a stale copy must not masquerade as the current plan");
     } finally {
       await call(ctx, "session_end", {}).catch(() => {});
+    }
+  });
+
+  await check("the client's own plan is mirrored into the panel via the plan hook (FDBK-MIRROR)", async () => {
+    const plansDir = fs.mkdtempSync(path.join(os.tmpdir(), "devcdp-plans-"));
+    const bare = createContext({ port: 65001, memoryDir, badge: false, plansDir });
+    bare.conn = new Connection(bare);
+    try {
+      // 1. The hook script: a post-tool-use event in, a plan file out.
+      const evt = JSON.stringify({
+        cwd: process.cwd(), session_id: "conv-1",
+        tool_input: { todos: [
+          { content: "reproduce the bug", status: "completed" },
+          { content: "find the handler", status: "in_progress" },
+          { content: "fix and retest", status: "pending" },
+        ] },
+      });
+      execFileSync(process.execPath, [path.resolve("scripts/plan-hook.mjs")], {
+        input: evt, env: { ...process.env, DEVCDP_PLANS_DIR: plansDir },
+      });
+      const file = planFileFor(bare.cfg);
+      assert.ok(fs.existsSync(file), "the hook must write the plan where the server looks for it");
+
+      // 2. Dispatcher-side adoption: steps, statuses, and the current index.
+      assert.equal(adoptExternalPlan(bare), true, "a fresh plan must be adopted");
+      assert.equal(bare.session.steps.length, 3);
+      assert.equal(bare.session.steps[0].status, "done");
+      assert.equal(bare.session.currentStepIdx, 1, "the in-progress todo must be the current step");
+      assert.equal(bare.session.plannedBy, "hook");
+      assert.equal(adoptExternalPlan(bare), false, "an unchanged file must not re-adopt");
+
+      // 3. An explicit session_start plan outranks the mirror…
+      await call(bare, "session_start", {
+        goal: "explicit plan", expectation: "it wins",
+        steps: [{ id: "e1", description: "the model's own step" }],
+      });
+      fs.writeFileSync(file, JSON.stringify({
+        v: 1, ts: Date.now(),
+        steps: [{ id: "t1", description: "mirror update", status: "pending" }],
+      }));
+      assert.equal(adoptExternalPlan(bare), false, "session_start must outrank the mirrored plan");
+      assert.equal(bare.session.steps[0].id, "e1");
+
+      // 4. …and session_end hands the panel back to it.
+      await call(bare, "session_end", {});
+      assert.equal(adoptExternalPlan(bare), true, "after session_end the mirror may take over again");
+      assert.equal(bare.session.steps[0].description, "mirror update");
+    } finally {
+      bare.registry.releaseAll();
+      fs.rmSync(plansDir, { recursive: true, force: true });
     }
   });
 

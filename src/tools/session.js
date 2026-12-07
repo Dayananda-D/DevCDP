@@ -14,8 +14,64 @@
 // "I've done it" button, so a human confirmation is a real signal rather than an
 // inference from mouse events we cannot attribute.
 
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
+
 import { defineTool } from "../core/tools.js";
 import { CODES, fail } from "../core/errors.js";
+
+// Plans written before this process existed belong to an earlier conversation in
+// the same directory, and drawing one as current would mislead. Small slack, so a
+// hook that fired during a client restart is not lost.
+const SERVER_START = Date.now() - 60000;
+
+/** Same derivation as scripts/plan-hook.mjs — keep the two in sync. */
+export function planFileFor(cfg, cwd = process.cwd()) {
+  const key = crypto.createHash("sha1").update(path.resolve(cwd).toLowerCase()).digest("hex").slice(0, 16);
+  return path.join(cfg.plansDir, `${key}.json`);
+}
+
+/**
+ * Mirror the AI client's own plan into the side panel (see scripts/plan-hook.mjs).
+ *
+ * Called by the dispatcher after every tool call, just before the panel sync, so a
+ * changed plan reaches the user at the next action without the model calling any
+ * session tool. An explicit session_start plan always wins — the model saying
+ * "this is my plan for you" is more intentional than a mirrored todo list — and
+ * session_end hands the panel back to the mirror. A plan written before this
+ * server started is ignored: it belongs to an earlier conversation.
+ */
+export function adoptExternalPlan(ctx) {
+  if (!ctx.cfg.adoptClientPlan || ctx.session.plannedBy === "tools") return false;
+
+  const file = planFileFor(ctx.cfg);
+  let st;
+  try { st = fs.statSync(file); } catch (_) { return false; }
+  if (ctx.session._planFileMtime === st.mtimeMs) return false;    // nothing new
+  ctx.session._planFileMtime = st.mtimeMs;
+
+  let plan;
+  try { plan = JSON.parse(fs.readFileSync(file, "utf8")); } catch (_) { return false; }
+  if (!plan || (plan.ts || 0) < SERVER_START) return false;
+  const steps = Array.isArray(plan.steps) ? plan.steps.filter(s => s && s.description) : [];
+  if (!steps.length) return false;
+
+  ctx.session.steps = steps.map((s, i) => ({
+    id: String(s.id || `t${i + 1}`),
+    description: String(s.description),
+    actor: "agent",
+    status: s.status === "done" ? "done" : "pending",
+    result: null,
+  }));
+  const current = steps.findIndex(s => s.current);
+  ctx.session.currentStepIdx = current >= 0 ? current
+    : ctx.session.steps.findIndex(s => s.status !== "done");
+  ctx.session.active = true;
+  ctx.session.plannedBy = "hook";
+  ctx.recordActivity("plan_adopted", { steps: ctx.session.steps.length, from: "client plan hook" });
+  return true;
+}
 
 const stepSummary = steps => ({
   total: steps.length,
@@ -72,6 +128,9 @@ defineTool({
       active: true, sessionName: args.session_name.trim(),
       topic: args.session_topic || null, goal: args.goal || null,
       expectation: null, steps: [], currentStepIdx: -1, pendingAsk: null,
+      // Identity only, no plan — so the client's mirrored plan (if any) may fill
+      // the steps back in at the next tool call.
+      plannedBy: null, _planFileMtime: 0,
     });
     ctx.recordActivity("session_identify", { name: args.session_name, topic: args.session_topic });
     await ctx.conn.setBadge(`${args.session_name}`.slice(0, 90), null);
@@ -117,6 +176,7 @@ defineTool({
       sessionName: args.session_name || null, sessionId: args.session_id || null,
       steps: args.steps.map(s => ({ ...s, actor: s.actor || "either", status: "pending", result: null })),
       currentStepIdx: 0, pendingAsk: null, tools: [],
+      plannedBy: "tools",             // an explicit plan outranks the mirrored client plan
     });
     ctx.recordActivity("session_start", { goal: args.goal, stepCount: args.steps.length });
     try { ctx.conn.setBadge(`session: ${args.goal}`.slice(0, 90), null)?.catch?.(() => {}); } catch (_) {}
@@ -389,6 +449,7 @@ defineTool({
     const summary = { goal: s.goal, ...stepSummary(s.steps), steps: s.steps.map(x => ({ id: x.id, status: x.status, result: x.result })) };
     s.active = false;
     s.pendingAsk = null;
+    s.plannedBy = null;               // the client's mirrored plan may take over again
     ctx.conn.clearAskInPage();
     ctx.conn.setBadge("session ended", null);
     return { ended: true, summary };

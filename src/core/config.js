@@ -168,6 +168,11 @@ const DEFAULTS = {
   // Ask for `inline` when the model genuinely needs to look at it.
   screenshotDir: path.join(os.homedir(), ".devcdp", "screenshots"),
   sharedMemoryDir: null,           // MEM-1 — set to a network/repo path to pool team fixes
+  // The AI client's own plan, forwarded by scripts/plan-hook.mjs (wired as a
+  // post-tool-use hook on the client's plan tool). The server adopts it into the
+  // side panel after each tool call, unless session_start staged an explicit plan.
+  adoptClientPlan: true,
+  plansDir: path.join(os.homedir(), ".devcdp", "plans"),
 
   // ── liveness ──
   // Every call into the page is raced against this. It has to be enforced on our
