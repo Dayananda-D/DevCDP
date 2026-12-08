@@ -27,6 +27,7 @@ import os   from "os";
 import readline from "readline";
 import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
+import { loadConfig } from "./src/core/config.js";
 
 const __dirname   = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.join(__dirname, "index.js").replace(/\\/g, "/");
@@ -602,14 +603,68 @@ export function snippetFor(spec) {
 }
 
 // ─── launcher ────────────────────────────────────────────────────────────────
-export function writeLauncher(dir, label) {
+/**
+ * Flags from the chromeFlags setting, made safe for a batch file: % is cmd's own
+ * escape and would otherwise expand as a variable, and a flag carrying a double
+ * quote cannot be quoted safely at all, so it is dropped and named in the launcher
+ * rather than written broken.
+ */
+export function batFlagLines(flags) {
+  const safe = [], dropped = [];
+  for (const f of Array.isArray(flags) ? flags : []) {
+    const s = String(f);
+    if (s.includes("\"")) { dropped.push(s); continue; }
+    safe.push(`"${s.replace(/%/g, "%%")}"`);
+  }
+  return { safe, dropped };
+}
+
+/**
+ * "auto" resolves against the OS default browser at generation time — same rule as
+ * resolveBrowserKind in src/cdp/launch.js, duplicated here because the wizard must
+ * run before npm install, so it cannot import anything that pulls dependencies.
+ */
+export function launcherBrowserKind(preferred = "auto") {
+  if (preferred === "edge" || preferred === "chrome") return preferred;
+  try {
+    if (process.platform === "win32") {
+      const out = execFileSync("reg", [
+        "query", "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+        "/v", "ProgId",
+      ], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+      if (/MSEdgeHTM/i.test(out)) return "edge";
+    }
+  } catch (_) {}
+  return "chrome";
+}
+
+const CHROME_BAT_PATHS = [
+  "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe",
+  "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe",
+  "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe",
+];
+const EDGE_BAT_PATHS = [
+  "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe",
+  "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe",
+];
+
+export function writeLauncher(dir, label, chromeFlags = [], browserKind = "chrome") {
   const file = path.join(dir, "debug-chrome.bat");
+  const { safe: extraFlags, dropped } = batFlagLines(chromeFlags);
+  // Edge is Chromium, so the DevTools protocol works identically in it. The preferred
+  // kind is tried first; the other stays as the fallback for machines without it.
+  const order = browserKind === "edge"
+    ? [...EDGE_BAT_PATHS, ...CHROME_BAT_PATHS]
+    : [...CHROME_BAT_PATHS, ...EDGE_BAT_PATHS];
+  const detect = order
+    .map((p, i) => `${i === 0 ? "if exist" : "if not defined CHROME if exist"} "${p}" set "CHROME=${p}"`)
+    .join("\n");
   // SEC-1: --disable-web-security is deliberately NOT here. The old launcher
   // always set it, which quietly made CORS bugs unreproducible in the one browser
   // people were told to debug in.
   const body = `@echo off
 setlocal
-title Chrome for DevCDP
+title DevCDP debug browser
 
 set "PORT=9222"
 rem The same directory the server computes for this port, so the companion extension —
@@ -626,12 +681,12 @@ echo   Profile : %PROFILE%   (separate from your normal Chrome)
 echo.
 
 set "CHROME="
-if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "CHROME=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
-if not defined CHROME if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "CHROME=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
-if not defined CHROME if exist "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" set "CHROME=%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"
+rem Edge is Chromium, so the DevTools protocol works identically in it. The order
+rem below follows the preferredBrowser setting at the time this file was generated.
+${detect}
 
 if not defined CHROME (
-  echo   [ERROR] Chrome was not found in the usual locations.
+  echo   [ERROR] Neither Chrome nor Edge was found in the usual locations.
   echo           Set DEVCDP_CHROME_PATH, or edit this file.
   echo.
   pause
@@ -640,6 +695,8 @@ if not defined CHROME (
 
 if not exist "%PROFILE%" mkdir "%PROFILE%" >nul 2>&1
 
+rem Flags after --load-extension come from the chromeFlags setting, baked in when
+rem initialize_MCP.js wrote this file — rerun it after changing chromeFlags.
 start "" "%CHROME%" ^
   --remote-debugging-port=%PORT% ^
   --user-data-dir="%PROFILE%" ^
@@ -650,9 +707,9 @@ start "" "%CHROME%" ^
   --no-restore-session-state ^
   --hide-crash-restore-bubble ^
   --disable-extensions-except="%EXT%" ^
-  --load-extension="%EXT%"
-
-echo   Chrome launched. Open your app, then describe the bug to your assistant.
+  --load-extension="%EXT%"${extraFlags.length ? " ^\n  " + extraFlags.join(" ^\n  ") : ""}
+${dropped.length ? `\necho   [WARN] ${dropped.length} chromeFlags entr${dropped.length === 1 ? "y was" : "ies were"} skipped: a flag containing a double quote cannot be baked into a .bat. See devcdp.settings.json.\n` : ""}
+echo   Browser launched. Open your app, then describe the bug to your assistant.
 echo.
 echo   Optional, one time: to get coloured tab groups per session, open
 echo     chrome://extensions  ^>  enable Developer mode  ^>  Load unpacked
@@ -839,11 +896,20 @@ async function run() {
   }
 
   say("");
-  const launcher = writeLauncher(__dirname, "project");
-  if (launcher) say(`  ${c.g("launcher")} ${c.dim(launcher)}`);
+  // The launcher bakes the chromeFlags setting in, so a browser started by double-click
+  // carries the same flags as one DevCDP launches itself. Rerunning the wizard after
+  // changing chromeFlags refreshes it.
+  let launcherFlags = [], launcherKind = "chrome";
+  try {
+    const cfgNow = loadConfig();
+    launcherFlags = cfgNow.chromeFlags || [];
+    launcherKind = launcherBrowserKind(cfgNow.preferredBrowser);
+  } catch (_) {}
+  const launcher = writeLauncher(__dirname, "project", launcherFlags, launcherKind);
+  if (launcher) say(`  ${c.g("launcher")} ${c.dim(launcher)}${c.dim(`  (${launcherKind}-first${launcherFlags.length ? `, + ${launcherFlags.length} chromeFlags` : ""})`)}`);
   const desktop = path.join(os.homedir(), "Desktop");
   if (fs.existsSync(desktop)) {
-    const shortcut = writeLauncher(desktop, "desktop");
+    const shortcut = writeLauncher(desktop, "desktop", launcherFlags, launcherKind);
     if (shortcut) say(`  ${c.g("launcher")} ${c.dim(shortcut)}`);
   }
 

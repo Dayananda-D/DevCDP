@@ -7,7 +7,7 @@
 // set it, which silently made CORS bugs unreproducible in the one browser users
 // were told to debug in.
 
-import { spawn } from "child_process";
+import { spawn, execFileSync } from "child_process";
 import fs   from "fs";
 import path from "path";
 import net  from "net";
@@ -17,20 +17,71 @@ import os   from "os";
 import { CODES, fail } from "../core/errors.js";
 import { log } from "../core/log.js";
 
-const CANDIDATES = {
+const CHROME_PATHS = {
   win32: [
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
     path.join(process.env.LOCALAPPDATA || "", "Google\\Chrome\\Application\\chrome.exe"),
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
   ],
   darwin: [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
   ],
   linux: ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"],
 };
+
+// Edge is Chromium, so everything DevCDP does over the DevTools protocol works in it
+// unchanged. It is a real candidate, not a curiosity: on plenty of corporate Windows
+// machines it is the only browser installed.
+const EDGE_PATHS = {
+  win32: [
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  ],
+  darwin: ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+  linux: ["/usr/bin/microsoft-edge"],
+};
+
+/** The install candidates in preference order for one browser kind. Pure, for tests. */
+export function browserCandidates(platform, kind = "chrome") {
+  const chrome = CHROME_PATHS[platform] || [], edge = EDGE_PATHS[platform] || [];
+  return kind === "edge" ? [...edge, ...chrome] : [...chrome, ...edge];
+}
+
+/**
+ * Which browser the OS itself opens links in — "edge", "chrome", or null when it is
+ * something else or cannot be read. Cached: the answer cannot change mid-process in
+ * any way that should silently redirect where DevCDP launches.
+ */
+let _systemDefault;
+export function systemDefaultBrowser() {
+  if (_systemDefault !== undefined) return _systemDefault;
+  _systemDefault = null;
+  try {
+    if (process.platform === "win32") {
+      const out = execFileSync("reg", [
+        "query", "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+        "/v", "ProgId",
+      ], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+      if (/MSEdgeHTM/i.test(out)) _systemDefault = "edge";
+      else if (/ChromeHTML/i.test(out)) _systemDefault = "chrome";
+    } else if (process.platform === "linux") {
+      const out = execFileSync("xdg-settings", ["get", "default-web-browser"],
+        { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+      if (/edge/i.test(out)) _systemDefault = "edge";
+      else if (/chrome|chromium/i.test(out)) _systemDefault = "chrome";
+    }
+    // darwin: reading LaunchServices reliably needs plist parsing; null means
+    // Chrome-first, which was the behaviour before this knob existed.
+  } catch (_) {}
+  return _systemDefault;
+}
+
+/** "auto" resolves against the OS default; anything unrecognised means chrome-first. */
+export function resolveBrowserKind(preferred = "auto") {
+  if (preferred === "edge" || preferred === "chrome") return preferred;
+  return systemDefaultBrowser() === "edge" ? "edge" : "chrome";
+}
 
 /**
  * Did the companion extension actually load?
@@ -141,14 +192,15 @@ export function findExtensionCapableChrome() {
   return null;
 }
 
-export function findChrome(explicit) {
+export function findChrome(explicit, preferred = "auto") {
   if (explicit && fs.existsSync(explicit)) return explicit;
   if (process.env.DEVCDP_CHROME_PATH && fs.existsSync(process.env.DEVCDP_CHROME_PATH)) return process.env.DEVCDP_CHROME_PATH;
-  for (const p of (CANDIDATES[process.platform] || [])) {
+  for (const p of browserCandidates(process.platform, resolveBrowserKind(preferred))) {
     if (p && fs.existsSync(p)) return p;
   }
   fail(CODES.UNSUPPORTED, "Could not find a Chrome installation.",
-    "Set DEVCDP_CHROME_PATH to the full path of chrome.exe, or launch Chrome yourself and use browser:'existing'.");
+    "Set DEVCDP_CHROME_PATH (or the chromePath setting) to the full path of chrome.exe — msedge.exe works too, Edge "
+    + "is Chromium — or launch a browser yourself with --remote-debugging-port and use browser:'existing'.");
 }
 
 /** Is anything listening on this port? */
@@ -201,7 +253,7 @@ async function waitForPort(host, port, timeoutMs = 15000) {
  * keeps their browser if the agent goes away.
  */
 export async function launchChrome({ port, cfg, url = "about:blank", host = "localhost", freshProfile = false }) {
-  const exe = findChrome(cfg.chromePath);
+  const exe = findChrome(cfg.chromePath, cfg.preferredBrowser);
 
   // chromeProfile: "isolated" (own directory per port), "default" (your everyday
   // Chrome profile), or an explicit path. "Isolated" means isolated from the user's

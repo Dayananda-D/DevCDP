@@ -21,6 +21,7 @@ import {
   GUIDANCE_DIR, loadGuidance, guidanceTargetFor, writeGuidance, stripDevCdpEndpoint,
   wirePlanHook,
 } from "../initialize_MCP.js";
+import { browserCandidates } from "../src/cdp/launch.js";
 
 let passed = 0, failed = 0;
 const results = [];
@@ -606,6 +607,42 @@ await check("opencode gets guidance written where opencode actually reads it", (
   // would be silently overridden by any AGENTS.md that appeared later.
   assert.ok(g.file.split(path.sep).join("/").endsWith(".config/opencode/AGENTS.md"), "got " + g.file);
   assert.ok(loadGuidance("opencode").ok, "a template must resolve for it");
+});
+
+await check("the launcher bakes chromeFlags in, escaped for cmd, and refuses the unquotable", () => {
+  const dir = fs.mkdtempSync(path.join(ROOT, "launcher-"));
+  const file = writeLauncher(dir, "test", ["--lang=en-US", "--force-color-profile=srgb", "--bad=\"quoted\"", "--pct=100%"]);
+  const body = fs.readFileSync(file, "utf8");
+  assert.ok(body.includes("\"--lang=en-US\""), "flags must be baked in, quoted");
+  assert.ok(body.includes("\"--pct=100%%\""), "% must be doubled, or cmd expands it");
+  assert.ok(!body.includes("--bad="), "a flag carrying a double quote must not be written broken");
+  assert.match(body, /\[WARN\] .*chromeFlags entr/, "and the skip must be said out loud when the launcher runs");
+  const noFlags = writeLauncher(dir, "test");
+  assert.ok(!fs.readFileSync(noFlags, "utf8").includes("[WARN]"), "no warning when nothing was skipped");
+});
+
+await check("the launcher tries both browsers, ordered by the preferred kind", () => {
+  const dir = fs.mkdtempSync(path.join(ROOT, "launcher-"));
+
+  const chromeFirst = fs.readFileSync(writeLauncher(dir, "test"), "utf8");
+  assert.ok(chromeFirst.includes("Microsoft\\Edge\\Application\\msedge.exe"), "Edge must be a fallback candidate");
+  assert.ok(chromeFirst.indexOf("Google\\Chrome") < chromeFirst.indexOf("Microsoft\\Edge"),
+    "chrome-first by default");
+
+  const edgeFirst = fs.readFileSync(writeLauncher(dir, "test", [], "edge"), "utf8");
+  assert.ok(edgeFirst.indexOf("Microsoft\\Edge") < edgeFirst.indexOf("Google\\Chrome"),
+    "preferredBrowser edge must put Edge first");
+  assert.ok(edgeFirst.includes("Google\\Chrome"), "with Chrome kept as the fallback");
+});
+
+await check("browser candidates order by kind on every platform, with the other as fallback", () => {
+  for (const platform of ["win32", "darwin", "linux"]) {
+    const chrome = browserCandidates(platform, "chrome");
+    const edge = browserCandidates(platform, "edge");
+    assert.deepEqual([...chrome].sort(), [...edge].sort(), `${platform}: same set, different order`);
+    assert.ok(/chrome|chromium/i.test(chrome[0]), `${platform}: chrome kind starts with Chrome`);
+    assert.ok(/edge/i.test(edge[0]), `${platform}: edge kind starts with Edge`);
+  }
 });
 
 // ── Grok Build (TOML) ────────────────────────────────────────────────────────

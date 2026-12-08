@@ -67,7 +67,12 @@ const DEFAULTS = {
   // profile, so this may simply fail; DevCDP says so rather than hanging.
   // Any other value is treated as a profile directory path.
   chromeProfile: "isolated",
-  chromePath: null,                 // explicit chrome.exe, else auto-detected
+  chromePath: null,                 // explicit chrome.exe or msedge.exe, else auto-detected
+  // Which browser to launch: "auto" follows the OS default (Edge when Edge is the
+  // system default browser, Chrome otherwise), "chrome" and "edge" pin one — with the
+  // other kept as a fallback when the preferred one is not installed. Edge is
+  // Chromium, so every DevCDP feature works in it unchanged. chromePath overrides.
+  preferredBrowser: "auto",
   chromeFlags: [],                  // extra command-line flags, appended last
 
   // ── in-page UI (F2) ──
