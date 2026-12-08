@@ -37,6 +37,7 @@ scripts/*
 !scripts/gen-docs.mjs
 !scripts/call.mjs
 !scripts/mcp-probe.mjs
+!scripts/plan-hook.mjs
 probe-*.mjs
 shoot-*.mjs
 bench.*

@@ -67,7 +67,7 @@ import "./tools/interact.js";
 import "./tools/capture.js";
 import "./tools/sources.js";
 import "./tools/debugger.js";
-import "./tools/session.js";
+import { adoptExternalPlan } from "./tools/session.js";   // also registers the session tools
 import "./tools/memory.js";
 import "./tools/discover.js";
 import "./tools/settings.js";
@@ -143,6 +143,7 @@ export function createServer(overrides = {}) {
       if (panelActive) {
         ctx.session.tools ||= [];
         if (!ctx.session.tools.includes(name)) ctx.session.tools.push(name);
+        adoptExternalPlan(ctx);       // mirror the client's own plan if it changed
         await syncSessionPanel(ctx);
       }
 
@@ -158,6 +159,7 @@ export function createServer(overrides = {}) {
       if (ctx.conn?.targetId || ctx.session.active || isPanelTool(name)) {
         ctx.session.tools ||= [];
         if (!ctx.session.tools.includes(name)) ctx.session.tools.push(name);
+        adoptExternalPlan(ctx);
         await syncSessionPanel(ctx);
       }
       log.warn("tool", `${name} failed: ${result.code}`, { message: result.message, ms: Date.now() - started });
