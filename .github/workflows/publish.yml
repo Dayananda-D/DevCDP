@@ -33,9 +33,28 @@ jobs:
           done
       - run: npm run validate
       - run: npm run test:installer
-      - run: npm publish --provenance --access public
+      - name: npm publish, unless this version is already there
+        # Idempotent so a rerun after a later step failed does not die on E403.
+        run: |
+          V=$(node -p "require('./package.json').version")
+          if npm view "devcdp@$V" version >/dev/null 2>&1; then
+            echo "devcdp@$V is already on npm, skipping publish"
+          else
+            npm publish --provenance --access public
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: wait until npm serves the new version
+        # The MCP Registry verifies the version against npm, and a fresh publish
+        # can take minutes to propagate — publishing immediately 404s (seen on the
+        # first v5.1.0 run).
+        run: |
+          V=$(node -p "require('./package.json').version")
+          for i in $(seq 1 30); do
+            if npm view "devcdp@$V" version >/dev/null 2>&1; then exit 0; fi
+            echo "npm does not serve devcdp@$V yet (attempt $i)"; sleep 10
+          done
+          echo "npm never served devcdp@$V"; exit 1
       - name: install mcp-publisher
         run: |
           curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
