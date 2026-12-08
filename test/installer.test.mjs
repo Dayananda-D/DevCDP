@@ -19,6 +19,7 @@ import {
   TARGETS, detected, readConfig, writeAtomic, configureTarget,
   entriesFor, applyEntries, isStaleEntry, snippetFor, writeLauncher,
   GUIDANCE_DIR, loadGuidance, guidanceTargetFor, writeGuidance, stripDevCdpEndpoint,
+  wirePlanHook,
 } from "../initialize_MCP.js";
 
 let passed = 0, failed = 0;
@@ -605,6 +606,101 @@ await check("opencode gets guidance written where opencode actually reads it", (
   // would be silently overridden by any AGENTS.md that appeared later.
   assert.ok(g.file.split(path.sep).join("/").endsWith(".config/opencode/AGENTS.md"), "got " + g.file);
   assert.ok(loadGuidance("opencode").ok, "a template must resolve for it");
+});
+
+// ── Grok Build (TOML) ────────────────────────────────────────────────────────
+function grokTarget(contents) {
+  const file = path.join(ROOT, `grok-${++seq}.toml`);
+  if (contents !== null) fs.writeFileSync(file, contents, "utf8");
+  return { id: "grok", name: `grok-${seq}`, file, shape: "grokToml", markers: [file], hasFile: contents !== null };
+}
+
+await check("the grok entry lands as a [mcp_servers.devcdp] TOML section", () => {
+  const target = grokTarget(null);
+  const res = configureTarget(target, { includeAutomation: false });
+  assert.equal(res.status, "configured");
+  const text = fs.readFileSync(target.file, "utf8");
+  assert.match(text, /^\[mcp_servers\.devcdp\]$/m);
+  assert.match(text, /^command = "node"$/m);
+  assert.ok(text.includes("index.js"), "args must point at this install's entry point");
+});
+
+await check("a grok config with comments and other servers is preserved byte-for-byte around our section", () => {
+  const original = `# my own grok config — hand-written comments\nmodel = "grok-4"\n\n[mcp_servers.linear]\nurl = "https://mcp.linear.app/mcp"\n`;
+  const target = grokTarget(original);
+  const res = configureTarget(target, { includeAutomation: false });
+  assert.equal(res.status, "configured");
+  const text = fs.readFileSync(target.file, "utf8");
+  assert.ok(text.startsWith(original.replace(/\s*$/, "")), "everything the user wrote must stay, in place and unchanged");
+  assert.match(text, /\[mcp_servers\.devcdp\]/);
+});
+
+await check("re-running the grok configure is idempotent", () => {
+  const target = grokTarget(null);
+  configureTarget(target, { includeAutomation: true, playwrightVersion: "1.50.0" });
+  const once = fs.readFileSync(target.file, "utf8");
+  configureTarget({ ...target, hasFile: true }, { includeAutomation: true, playwrightVersion: "1.50.0" });
+  const twice = fs.readFileSync(target.file, "utf8");
+  assert.equal(twice, once, "a second run must not duplicate sections");
+  assert.equal((twice.match(/\[mcp_servers\.devcdp\]/g) || []).length, 1);
+  assert.equal((twice.match(/\[mcp_servers\.playwright\]/g) || []).length, 1);
+});
+
+await check("an existing [mcp_servers.devcdp] section is replaced in place, not appended again", () => {
+  const original = `[mcp_servers.devcdp]\ncommand = "node"\nargs = ["C:/somewhere/old/index.js"]\n\n[mcp_servers.linear]\nurl = "https://mcp.linear.app/mcp"\n`;
+  const target = grokTarget(original);
+  const res = configureTarget(target, { includeAutomation: false });
+  assert.equal(res.status, "configured");
+  const text = fs.readFileSync(target.file, "utf8");
+  assert.equal((text.match(/\[mcp_servers\.devcdp\]/g) || []).length, 1, "one section, updated");
+  assert.ok(!text.includes("somewhere/old"), "the stale path must be gone");
+  assert.match(text, /\[mcp_servers\.linear\]/, "the user's other server must survive");
+  assert.ok(res.backup, "a backup must be taken before rewriting");
+});
+
+await check("grok guidance is project-scoped, where Grok actually reads AGENTS.md", () => {
+  const g = guidanceTargetFor("grok");
+  assert.equal(g.scope, "project");
+  assert.ok(loadGuidance("grok").ok, "a template must resolve for it");
+});
+
+// ── plan hook (Claude Code) ──────────────────────────────────────────────────
+await check("the plan hook is wired into Claude Code settings, idempotently", () => {
+  const file = path.join(ROOT, "claude-settings.json");
+  fs.writeFileSync(file, JSON.stringify({ model: "fable", hooks: { Stop: [{ matcher: "", hooks: [] }] } }), "utf8");
+
+  const first = wirePlanHook(file);
+  assert.equal(first.status, "configured");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(data.model, "fable", "unrelated settings must survive");
+  assert.ok(Array.isArray(data.hooks.Stop), "existing hooks must survive");
+  const entry = data.hooks.PostToolUse.find(m => m.matcher === "TodoWrite");
+  assert.ok(entry, "a TodoWrite matcher must exist");
+  assert.ok(entry.hooks.some(h => h.command.includes("plan-hook.mjs")));
+
+  const second = wirePlanHook(file);
+  assert.equal(second.status, "already", "a second run must change nothing");
+  const again = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(again.hooks.PostToolUse.length, 1);
+  assert.equal(again.hooks.PostToolUse[0].hooks.length, 1);
+});
+
+await check("the plan hook never rewrites settings it cannot parse", () => {
+  const file = path.join(ROOT, "claude-settings-broken.json");
+  const original = `{ "hooks": { },, }`;
+  fs.writeFileSync(file, original, "utf8");
+  const res = wirePlanHook(file);
+  assert.equal(res.status, "skipped");
+  assert.equal(fs.readFileSync(file, "utf8"), original, "the file must be byte-identical");
+  assert.ok(res.snippet.includes("TodoWrite"), "and a snippet must be handed back");
+});
+
+await check("a missing settings file is created with just the hook", () => {
+  const file = path.join(ROOT, "claude-settings-new.json");
+  const res = wirePlanHook(file);
+  assert.equal(res.status, "configured");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(data.hooks.PostToolUse[0].matcher, "TodoWrite");
 });
 
 try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch (_) {}

@@ -92,6 +92,24 @@ gemini extensions install https://github.com/Dayananda-D/DevCDP
 codex plugin marketplace add Dayananda-D/DevCDP
 ```
 
+**Grok Build** (xAI's terminal agent):
+
+```
+grok mcp add devcdp -- npx -y devcdp
+```
+
+or in `~/.grok/config.toml`:
+
+```toml
+[mcp_servers.devcdp]
+command = "npx"
+args = ["-y", "devcdp"]
+```
+
+Grok also merges MCP entries from `~/.claude.json`, `.cursor/mcp.json` and project
+`.mcp.json` — so if Claude Code or Cursor is already set up, DevCDP is available in
+Grok with no extra step.
+
 **VS Code:** [Install in VS Code](https://vscode.dev/redirect/mcp/install?name=devcdp&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22devcdp%22%5D%7D), or run *MCP: Add Server*, choose *NPM Package*,
 and enter `devcdp`. **Copilot CLI:** `/mcp add` with command `npx -y devcdp`. DevCDP is in
 the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=devcdp); the picker
@@ -115,11 +133,16 @@ app, and describe the bug.
 4. Describe the bug
 ```
 
-The wizard detects installed editors, writes the right config shape for each, and
-drops a launcher. It **never** overwrites a config file it cannot parse — it prints
-the snippet to paste instead — every write is atomic with one timestamped backup,
-and duplicate registrations from older installs are removed. That path is covered
-by 23 tests, because getting it wrong damages your machine rather than just failing.
+The wizard detects installed clients — Claude Desktop, Claude Code, Cursor,
+Windsurf, VS Code, Zed, opencode and Grok Build — writes the config shape each one
+actually documents (JSON, `context_servers`, or Grok's `config.toml`), writes usage
+guidance into the instructions file the client reads, offers to wire the plan-mirror
+hook for Claude Code (so the assistant's own todo list shows on the in-page panel),
+and drops a launcher. It **never** overwrites a config file it cannot parse — it
+prints the snippet to paste instead — every write is atomic with one timestamped
+backup, and duplicate registrations from older installs are removed. That path has
+its own test suite, because getting it wrong damages your machine rather than just
+failing.
 
 ---
 

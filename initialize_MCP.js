@@ -126,6 +126,17 @@ export const TARGETS = [
     // alone rather than rewritten without them.
     shape: "opencode", jsonc: true,
   },
+  {
+    id: "grok", name: "Grok Build (CLI)",
+    file: path.join(os.homedir(), ".grok", "config.toml"),
+    markers: [path.join(os.homedir(), ".grok")],
+    // TOML, not JSON — handled by configureGrokTarget, which upserts only our own
+    // [mcp_servers.*] sections and never re-serializes the rest of the file, so the
+    // user's comments and formatting survive. Grok also merges MCP entries from
+    // ~/.claude.json and .cursor/mcp.json below its own config, so an existing
+    // Claude Code or Cursor install already carries DevCDP into Grok.
+    shape: "grokToml", jsonc: false,
+  },
 ];
 
 /**
@@ -223,6 +234,9 @@ export function guidanceTargetFor(id) {
       return { scope: "project", where: "AGENTS.md in each project you debug" };
     case "zed":
       return { scope: "project", where: "AGENTS.md in each project you debug" };
+    case "grok":
+      // Grok Build loads AGENTS.md (and CLAUDE.md) per directory, not per user.
+      return { scope: "project", where: "AGENTS.md in each project you debug" };
     case "vscode":
       return { scope: "project", where: ".github/copilot-instructions.md in each project you debug" };
     default:
@@ -307,7 +321,7 @@ export function readConfig(target) {
 }
 
 /** @returns {string|null} the backup path, if one was taken. */
-export function writeAtomic(file, data) {
+export function writeAtomicText(file, text) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
 
@@ -319,9 +333,14 @@ export function writeAtomic(file, data) {
   }
 
   const tmp = `${file}.devcdp-tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+  fs.writeFileSync(tmp, text, "utf8");
   fs.renameSync(tmp, file);      // atomic on the same volume
   return backup;
+}
+
+/** @returns {string|null} the backup path, if one was taken. */
+export function writeAtomic(file, data) {
+  return writeAtomicText(file, JSON.stringify(data, null, 2) + "\n");
 }
 
 // ─── entries ─────────────────────────────────────────────────────────────────
@@ -335,7 +354,7 @@ export function resolvePlaywrightVersion() {
   return null;
 }
 
-export function entriesFor(shape, { playwrightVersion, includeAutomation }) {
+export function baseEntries({ playwrightVersion, includeAutomation }) {
   const devcdp = { command: "node", args: [SERVER_PATH] };
   // Deliberately NOT pointed at DevCDP's debugging port.
   //
@@ -357,6 +376,11 @@ export function entriesFor(shape, { playwrightVersion, includeAutomation }) {
       "--image-responses", "omit",
     ],
   } : null;
+  return { devcdp, automation };
+}
+
+export function entriesFor(shape, { playwrightVersion, includeAutomation }) {
+  const { devcdp, automation } = baseEntries({ playwrightVersion, includeAutomation });
 
   if (shape === "contextServers") {
     const wrap = e => ({ source: "custom", command: e.command, args: e.args, env: {} });
@@ -375,6 +399,65 @@ export function entriesFor(shape, { playwrightVersion, includeAutomation }) {
   }
   const wrap = e => ({ type: "stdio", command: e.command, args: e.args, env: {} });
   return { key: "mcpServers", devcdp: wrap(devcdp), automation: automation ? wrap(automation) : null };
+}
+
+// ─── Grok Build (TOML) ───────────────────────────────────────────────────────
+// Grok Build keeps MCP servers in ~/.grok/config.toml as [mcp_servers.<name>]
+// sections. TOML carries comments, and the safe-JSON rule above — never rewrite a
+// file whose format we cannot round-trip — applies just as hard here. So instead of
+// parsing, only OUR OWN section is replaced (header line to the next [section]) or
+// appended, and every other byte of the file is left exactly as found.
+
+/** One [mcp_servers.<name>] section. JSON string escaping is valid TOML escaping. */
+export function tomlBlockFor(name, entry) {
+  return `[mcp_servers.${name}]\n`
+       + `command = ${JSON.stringify(entry.command)}\n`
+       + `args = [${entry.args.map(a => JSON.stringify(a)).join(", ")}]\n`;
+}
+
+/** Replace the named section in place, or append it. Touches nothing else. */
+export function upsertTomlSection(text, name, block) {
+  const header = `[mcp_servers.${name}]`;
+  const lines = (text || "").split(/\r?\n/);
+  const start = lines.findIndex(l => l.trim().startsWith(header));
+
+  if (start === -1) {
+    const base = (text || "").replace(/\s*$/, "");
+    return { text: base ? `${base}\n\n${block}` : block, action: "appended" };
+  }
+
+  let end = start + 1;
+  while (end < lines.length && !/^\s*\[/.test(lines[end])) end++;
+  // Keep one blank line before a following section, as the file likely had.
+  const tail = lines.slice(end);
+  if (tail.length && tail[0].trim() !== "") tail.unshift("");
+  const next = [...lines.slice(0, start), ...block.replace(/\n$/, "").split("\n"), ...tail].join("\n");
+  return { text: next.endsWith("\n") ? next : `${next}\n`, action: "updated" };
+}
+
+export function configureGrokTarget(target, { playwrightVersion = null, includeAutomation = true } = {}) {
+  const { devcdp, automation } = baseEntries({ playwrightVersion, includeAutomation });
+  const snippet = tomlBlockFor("devcdp", devcdp);
+
+  let raw = "";
+  if (fs.existsSync(target.file)) {
+    try { raw = fs.readFileSync(target.file, "utf8"); }
+    catch (e) { return { status: "skipped", reason: `cannot read the file (${e.message})`, snippet, wrote: false }; }
+  }
+
+  let { text } = upsertTomlSection(raw, "devcdp", snippet);
+  let addedAutomation = false;
+  if (automation && !/^\s*\[mcp_servers\.playwright\]/m.test(text)) {
+    text = `${text.replace(/\s*$/, "")}\n\n${tomlBlockFor("playwright", automation)}`;
+    addedAutomation = true;
+  }
+
+  try {
+    const backup = writeAtomicText(target.file, text);
+    return { status: "configured", removed: [], migrated: [], addedAutomation, backup, wrote: true, key: "mcp_servers" };
+  } catch (e) {
+    return { status: "skipped", reason: e.message, snippet, wrote: false };
+  }
 }
 
 /**
@@ -454,6 +537,7 @@ export function applyEntries(data, spec) {
  * NOTHING when the existing file cannot be parsed.
  */
 export function configureTarget(target, { playwrightVersion = null, includeAutomation = true } = {}) {
+  if (target.shape === "grokToml") return configureGrokTarget(target, { playwrightVersion, includeAutomation });
   const spec = entriesFor(target.shape, { playwrightVersion, includeAutomation });
   const read = readConfig(target);
 
@@ -469,6 +553,44 @@ export function configureTarget(target, { playwrightVersion = null, includeAutom
     return { status: "configured", removed, migrated, addedAutomation, backup, wrote: true, key: spec.key };
   } catch (e) {
     return { status: "skipped", reason: e.message, snippet: snippetFor(spec), wrote: false };
+  }
+}
+
+// ─── plan hook (Claude Code) ─────────────────────────────────────────────────
+// scripts/plan-hook.mjs mirrors the assistant's own todo list into the on-page
+// panel (see GETTING-STARTED.md). Claude Code runs it as a PostToolUse hook on
+// TodoWrite, configured in ~/.claude/settings.json — a plain-JSON file, so the
+// same never-write-what-we-cannot-parse rule as the MCP configs applies.
+
+export const CLAUDE_SETTINGS_FILE = path.join(os.homedir(), ".claude", "settings.json");
+export const PLAN_HOOK_SCRIPT = path.join(__dirname, "scripts", "plan-hook.mjs");
+
+export function wirePlanHook(file = CLAUDE_SETTINGS_FILE) {
+  const command = `node "${PLAN_HOOK_SCRIPT}"`;
+  const snippet = JSON.stringify({ hooks: { PostToolUse: [
+    { matcher: "TodoWrite", hooks: [{ type: "command", command }] },
+  ] } }, null, 2);
+
+  const read = readConfig({ file, hasFile: fs.existsSync(file) });
+  if (!read.ok) return { status: "skipped", reason: read.reason, snippet, wrote: false };
+
+  const data = read.data;
+  if (typeof data.hooks !== "object" || data.hooks === null) data.hooks = {};
+  if (!Array.isArray(data.hooks.PostToolUse)) data.hooks.PostToolUse = [];
+
+  const wired = data.hooks.PostToolUse.some(m => Array.isArray(m?.hooks)
+    && m.hooks.some(h => typeof h?.command === "string" && h.command.includes("plan-hook.mjs")));
+  if (wired) return { status: "already", wrote: false, file };
+
+  let matcher = data.hooks.PostToolUse.find(m => m?.matcher === "TodoWrite" && Array.isArray(m.hooks));
+  if (!matcher) { matcher = { matcher: "TodoWrite", hooks: [] }; data.hooks.PostToolUse.push(matcher); }
+  matcher.hooks.push({ type: "command", command });
+
+  try {
+    const backup = writeAtomic(file, data);
+    return { status: "configured", wrote: true, backup, file };
+  } catch (e) {
+    return { status: "skipped", reason: e.message, snippet, wrote: false };
   }
 }
 
@@ -629,6 +751,12 @@ async function run() {
   const guidanceAnswer = (await ask(`  Write usage guidance so your assistant knows how to use DevCDP? ${c.dim("[Y/n]")}: `)).toLowerCase();
   const includeGuidance = guidanceAnswer !== "n" && guidanceAnswer !== "no";
 
+  let includePlanHook = false;
+  if (chosen.some(t => t.id === "claude-code")) {
+    const planAnswer = (await ask(`  Mirror the assistant's plan (its todo list) into the on-page panel? ${c.dim("[Y/n]")}: `)).toLowerCase();
+    includePlanHook = planAnswer !== "n" && planAnswer !== "no";
+  }
+
   let playwrightVersion = null;
   if (includeAutomation) {
     process.stdout.write(c.dim("  resolving a pinned version… "));
@@ -652,6 +780,7 @@ async function run() {
         say(`     ${c.dim(`detached from DevCDP's browser (was --cdp-endpoint 9222): ${result.migrated.join(", ")}`)}`);
       if (result.backup) say(`     ${c.dim(`backup: ${path.basename(result.backup)}`)}`);
       if (target.id === "zed") say(`     ${c.dim("Zed's schema has changed between versions — check its settings UI shows DevCDP.")}`);
+      if (target.id === "grok") say(`     ${c.dim("Grok also reads ~/.claude.json and .cursor/mcp.json, so a Claude Code or Cursor install carries over by itself.")}`);
       configured++;
     } else {
       say(`     ${c.y("skipped")} — ${result.reason}`);
@@ -693,6 +822,22 @@ async function run() {
     }
   }
 
+  // ── plan hook ──
+  if (includePlanHook) {
+    say("");
+    const hook = wirePlanHook();
+    if (hook.status === "configured") {
+      say(`  ${c.g("plan hook")} ${c.dim(`${hook.file}  (PostToolUse → TodoWrite)`)}`);
+      if (hook.backup) say(`     ${c.dim(`backup: ${path.basename(hook.backup)}`)}`);
+    } else if (hook.status === "already") {
+      say(`  ${c.g("plan hook")} ${c.dim("already wired — left as it is")}`);
+    } else {
+      say(`  ${c.y("!")} plan hook skipped — ${hook.reason}`);
+      say(`     ${c.dim("Nothing was written. Merge this into ~/.claude/settings.json yourself:")}`);
+      say(hook.snippet.split("\n").map(l => "    " + l).join("\n"));
+    }
+  }
+
   say("");
   const launcher = writeLauncher(__dirname, "project");
   if (launcher) say(`  ${c.g("launcher")} ${c.dim(launcher)}`);
@@ -729,8 +874,8 @@ async function run() {
   say("    2. Run debug-chrome.bat and open your app.");
   say("    3. Describe the bug to your assistant.");
   say("");
-  say(c.dim("  Optional: set docsRoot and sharedMemoryDir in devcdp.config.json"));
-  say(c.dim("  (copy devcdp.config.example.json) so it can read your project's docs"));
+  say(c.dim("  Optional: set docsRoot and sharedMemoryDir in devcdp.settings.json"));
+  say(c.dim("  (copy devcdp.settings.example.json) so it can read your project's docs"));
   say(c.dim("  and pool learned fixes across the team."));
   say("");
 
