@@ -6,7 +6,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "devcdp@5.0.1"
+        "devcdp@5.1.0"
       ]
     }
   }
