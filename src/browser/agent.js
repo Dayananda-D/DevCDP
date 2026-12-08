@@ -234,9 +234,9 @@ if (!S.installed.listeners) {
     // A way for the user to say "I'm driving" without any on-screen control, so
     // nothing extra is drawn over the app and nothing can eat a click.
     document.addEventListener("keydown", function (e) {
-      if (!e.ctrlKey || !e.shiftKey) return;
+      if (!e.ctrlKey) return;
       var k = (e.key || "").toLowerCase();
-      if (k === "d") {                       // Ctrl+Shift+D — take/hand back control
+      if (k === "d" && e.shiftKey && !e.altKey) { // Ctrl+Shift+D — take/hand back control
         S.userHasControl = !S.userHasControl;
         send("user_takeover", { active: S.userHasControl });
         S.setStatus(S.userHasControl ? "you have control — DevCDP is watching" : "control handed back", S.userHasControl ? "ask" : null);
@@ -590,7 +590,7 @@ function buildChrome() {
     ".activity-panel.collapsed{width:34px;top:16px;bottom:16px;height:auto;max-height:none}" +
     ".activity-head{flex:0 0 auto;padding:16px;border-bottom:1px solid #d9e2ec;background:#eef4fa;cursor:grab}.activity-head:active{cursor:grabbing}" +
     ".activity-headbar{display:flex;align-items:center;gap:7px}.activity-name{font-size:13px;font-weight:600;color:#16243a}.activity-chip{font-size:10px;font-weight:600;letter-spacing:.03em;background:#3b5bdb;color:#fff;padding:4px 7px;border-radius:5px}.activity-status{font-size:10px;font-weight:600;padding:4px 7px;border-radius:5px;background:#dce8ff;color:#2448a5}.activity-status.done{background:#e7edf3;color:#52657a}.activity-status.ask{background:#d9f4df;color:#145b2a}.activity-status.err{background:#f9dfdf;color:#8c2424}.activity-toggle{flex:0 0 auto;width:24px;height:24px;display:grid;place-items:center;pointer-events:auto;cursor:pointer;border:1px solid #c4d0dd;border-radius:7px;background:#fff;color:#5d7187;padding:0;line-height:0;transition:background .15s ease,border-color .15s ease,color .15s ease}.activity-toggle:hover{background:#edf3fa;border-color:#9fb2c7;color:#3b5bdb}.activity-toggle svg{width:14px;height:14px;display:block}.activity-caller{margin-top:12px}.activity-client{font-size:10px;line-height:14px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#52657a}.activity-topic{margin:3px 0 0;font-size:14px;line-height:19px;font-weight:600;color:#17243a;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.activity-id{margin-top:4px;font:11px/14px ui-monospace,SFMono-Regular,Consolas,monospace;color:#718197;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-    ".activity-body{flex:1;min-height:0;overflow:auto;padding:16px}.activity-section{margin:0 0 24px}.activity-label{margin:0 0 7px;font-size:10px;line-height:14px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:#63758a}.activity-goal{margin:0;font-size:13px;line-height:18px;color:#172033}.activity-expect{margin:10px 0 0;padding:9px 10px;background:#edf3fa;border-left:2px solid #8ea6ff;border-radius:7px;color:#52657a;font-size:12px;line-height:17px}.activity-planhead{display:flex;justify-content:space-between;align-items:center}.activity-value{font:11px/14px ui-monospace,SFMono-Regular,Consolas,monospace;color:#718197}.activity-progress{display:flex;gap:3px;margin:8px 0 10px}.activity-seg{height:3px;flex:1;background:#dbe3ec;border-radius:2px}.activity-seg.done{background:#92a7bf}.activity-seg.now{background:#8ea6ff}.activity-seg.ask{background:#63c879}.activity-steps{margin:0;padding:0;list-style:none}.activity-step{display:flex;gap:8px;padding:8px;border-radius:7px;position:relative}.activity-step.now{background:#e7efff}.activity-step.ask{background:#e8f7ea}.activity-step.err{background:#f9eaea}.activity-mark{flex:0 0 16px;width:16px;height:16px;color:#8496ab;display:grid;place-items:center}.activity-mark svg{width:16px;height:16px}.activity-step.now .activity-mark{color:#5476df}.activity-step.ask .activity-mark{color:#269b46}.activity-step.done .activity-mark{color:#8496ab}.activity-step.err .activity-mark{color:#c94343}.activity-steptext{font-size:13px;line-height:18px;color:#223149}.activity-step.done .activity-steptext{text-decoration:line-through;color:#8b9cb3}.activity-note{margin:3px 0 0;font-size:12px;line-height:17px;color:#60738a}.activity-thought{margin:8px 0 0;padding-top:8px;border-top:1px solid #d9e2ec;font-size:12px;line-height:17px;color:#52657a}.activity-tag{margin-left:auto;align-self:flex-start;font-size:10px;line-height:14px;padding:3px 5px;border-radius:4px;background:#dce8ff;color:#2448a5}.activity-step.ask .activity-tag{background:#d9f4df;color:#145b2a}.activity-tools{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:5px}.activity-tool{padding:4px 7px;border:1px solid #d4dfeb;border-radius:5px;background:#f3f7fb;color:#52657a;font:10px/14px ui-monospace,SFMono-Regular,Consolas,monospace}.activity-foot{flex:0 0 auto;display:flex;justify-content:space-between;padding:12px 16px;border-top:1px solid #d9e2ec;background:#eef4fa;color:#63758a;font-size:11px}.activity-resize{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;background:transparent}.activity-resize:hover{background:#8ea6ff55}.activity-panel.hidden{display:none}.activity-panel.collapsed .activity-head{height:100%;padding:8px 7px;display:flex;align-items:flex-start;justify-content:center}.activity-panel.collapsed .activity-headbar{display:flex;flex-direction:column;gap:10px}.activity-panel.collapsed .activity-name,.activity-panel.collapsed .activity-status,.activity-panel.collapsed .activity-caller,.activity-panel.collapsed .activity-body,.activity-panel.collapsed .activity-foot{display:none}.activity-panel.collapsed .activity-chip{writing-mode:vertical-rl}.activity-panel.collapsed .activity-toggle{margin:0}" +
+    ".activity-body{flex:1;min-height:0;overflow:auto;padding:16px}.activity-section{margin:0 0 24px}.activity-label{margin:0 0 7px;font-size:10px;line-height:14px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:#63758a}.activity-goal{margin:0;font-size:13px;line-height:18px;color:#172033}.activity-expect{margin:10px 0 0;padding:9px 10px;background:#edf3fa;border-left:2px solid #8ea6ff;border-radius:7px;color:#52657a;font-size:12px;line-height:17px}.activity-planhead{display:flex;justify-content:space-between;align-items:center}.activity-value{font:11px/14px ui-monospace,SFMono-Regular,Consolas,monospace;color:#718197}.activity-progress{display:flex;gap:3px;margin:8px 0 10px}.activity-seg{height:3px;flex:1;background:#dbe3ec;border-radius:2px}.activity-seg.done{background:#92a7bf}.activity-seg.now{background:#8ea6ff}.activity-seg.ask{background:#63c879}.activity-steps{margin:0;padding:0;list-style:none}.activity-step{display:flex;gap:8px;padding:8px;border-radius:7px;position:relative}.activity-step.now{background:#e7efff}.activity-step.ask{background:#e8f7ea}.activity-step.err{background:#f9eaea}.activity-mark{flex:0 0 16px;width:16px;height:16px;color:#8496ab;display:grid;place-items:center}.activity-mark svg{width:16px;height:16px}.activity-step.now .activity-mark{color:#5476df}.activity-step.ask .activity-mark{color:#269b46}.activity-step.done .activity-mark{color:#8496ab}.activity-step.err .activity-mark{color:#c94343}.activity-steptext{font-size:13px;line-height:18px;color:#223149}.activity-step.done .activity-steptext{text-decoration:line-through;color:#8b9cb3}.activity-note{margin:3px 0 0;font-size:12px;line-height:17px;color:#60738a}.activity-thought{margin:8px 0 0;padding-top:8px;border-top:1px solid #d9e2ec;font-size:12px;line-height:17px;color:#52657a}.activity-tag{margin-left:auto;align-self:flex-start;font-size:10px;line-height:14px;padding:3px 5px;border-radius:4px;background:#dce8ff;color:#2448a5}.activity-step.ask .activity-tag{background:#d9f4df;color:#145b2a}.activity-tools{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:5px}.activity-tool{padding:4px 7px;border:1px solid #d4dfeb;border-radius:5px;background:#f3f7fb;color:#52657a;font:10px/14px ui-monospace,SFMono-Regular,Consolas,monospace}.activity-foot{flex:0 0 auto;display:flex;justify-content:center;gap:16px;padding:12px 16px;border-top:1px solid #d9e2ec;background:#eef4fa;color:#63758a;font-size:11px}.activity-resize{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;background:transparent}.activity-resize:hover{background:#8ea6ff55}.activity-resize-bottom{position:absolute;bottom:0;left:6px;right:0;height:6px;cursor:ns-resize;background:transparent}.activity-resize-bottom:hover{background:#8ea6ff55}.activity-panel.hidden{display:none}.activity-panel.collapsed .activity-head{height:100%;padding:8px 7px;display:flex;align-items:flex-start;justify-content:center}.activity-panel.collapsed .activity-headbar{display:flex;flex-direction:column;gap:10px}.activity-panel.collapsed .activity-name,.activity-panel.collapsed .activity-status,.activity-panel.collapsed .activity-caller,.activity-panel.collapsed .activity-body,.activity-panel.collapsed .activity-foot{display:none}.activity-panel.collapsed .activity-chip{writing-mode:vertical-rl}.activity-panel.collapsed .activity-toggle{margin:0}" +
     // activity cursor: a ring that follows pointer activity, and a ripple on each
     // click, so it is visible where something is being interacted with.
     ".cur{position:fixed;left:0;top:0;width:20px;height:20px;margin:-10px 0 0 -10px;border:2px solid " + accent +
@@ -615,7 +615,7 @@ function buildChrome() {
       '<div class="toasts" id="toasts"></div>' +
       '<div class="panel" id="panel"><div class="q" id="q"></div><div class="btn" id="btn">I\\u2019ve done it \\u2713</div></div>' +
     '</div>' +
-    '<aside class="activity-panel" id="activity-panel" aria-label="DevCDP session activity"><header class="activity-head"><div class="activity-headbar"><button class="activity-toggle" id="activity-toggle" aria-label="Collapse DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5 10.75 8l-4.5 4.5"/></svg></button><span class="activity-name">DevCDP</span><span class="activity-chip" id="activity-session"></span><span class="activity-status" id="activity-status">Working</span></div><div class="activity-caller"><div class="activity-client" id="activity-client"></div><div class="activity-topic" id="activity-topic"></div><div class="activity-id" id="activity-id"></div></div></header><div class="activity-body" id="activity-body"><section class="activity-section"><h3 class="activity-label">Goal</h3><p class="activity-goal" id="activity-goal"></p><p class="activity-expect" id="activity-expect"><b>Expect</b> <span></span></p></section><section class="activity-section"><div class="activity-planhead"><h3 class="activity-label">Plan</h3><span class="activity-value" id="activity-count"></span></div><div class="activity-progress" id="activity-progress"></div><ol class="activity-steps" id="activity-steps"></ol></section><section class="activity-section"><h3 class="activity-label">Tools used</h3><ul class="activity-tools" id="activity-tools"></ul></section></div><footer class="activity-foot"><span>Take over any time · Ctrl+Shift+D</span><span>Panel · Ctrl+Alt+P</span></footer><div class="activity-resize" id="activity-resize" title="Resize panel"></div></aside>' +
+    '<aside class="activity-panel" id="activity-panel" aria-label="DevCDP session activity"><header class="activity-head"><div class="activity-headbar"><button class="activity-toggle" id="activity-toggle" aria-label="Hide DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></svg></button><span class="activity-name">DevCDP</span><span class="activity-chip" id="activity-session"></span><span class="activity-status" id="activity-status">Working</span></div><div class="activity-caller"><div class="activity-client" id="activity-client"></div><div class="activity-topic" id="activity-topic"></div><div class="activity-id" id="activity-id"></div></div></header><div class="activity-body" id="activity-body"><section class="activity-section"><h3 class="activity-label">Goal</h3><p class="activity-goal" id="activity-goal"></p><p class="activity-expect" id="activity-expect"><b>Expect</b> <span></span></p></section><section class="activity-section"><div class="activity-planhead"><h3 class="activity-label">Plan</h3><span class="activity-value" id="activity-count"></span></div><div class="activity-progress" id="activity-progress"></div><ol class="activity-steps" id="activity-steps"></ol></section><section class="activity-section"><h3 class="activity-label">Tools used</h3><ul class="activity-tools" id="activity-tools"></ul></section></div><footer class="activity-foot"><span style="display:flex;align-items:center;gap:4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5" r="2.5"/><path d="M2.5 14c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/></svg>Take control · Ctrl+Shift+D</span><span style="display:flex;align-items:center;gap:4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5"/><line x1="10.5" y1="1.5" x2="10.5" y2="14.5"/></svg>Toggle panel · Ctrl+Alt+P</span></footer><div class="activity-resize" id="activity-resize" title="Drag left edge to resize width"></div><div class="activity-resize-bottom" id="activity-resize-bottom" title="Drag bottom edge to resize height"></div></aside>' +
     '<div class="cur" id="cur"></div>' +
     '<div class="tip" id="tip"></div>';
 
@@ -913,6 +913,28 @@ function wirePanelMovement(panel, head, resize) {
   resize.addEventListener("pointercancel", stopResize, true);
 }
 
+function wireBottomResize(panel, handle) {
+  if (!panel || !handle || handle.__resizeWired) return;
+  handle.__resizeWired = true;
+  var dragging = null;
+  handle.addEventListener("pointerdown", function (e) {
+    var r = panel.getBoundingClientRect();
+    dragging = { y: e.clientY, height: r.height, top: r.top };
+    handle.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  handle.addEventListener("pointermove", function (e) {
+    if (!dragging) return;
+    var h = Math.max(300, Math.min(innerHeight - dragging.top - 4, dragging.height + e.clientY - dragging.y));
+    panel.style.height = h + "px";
+    panel.style.bottom = "auto";
+  }, true);
+  function stop(e) { if (!dragging) return; dragging = null; try { handle.releasePointerCapture?.(e.pointerId); } catch (_) {} savePanelGeometry(panel); }
+  handle.addEventListener("pointerup", stop, true);
+  handle.addEventListener("pointercancel", stop, true);
+}
+
 function mountChrome() {
   if (!CFG.badge) return null;
   var host = buildChrome();
@@ -935,10 +957,11 @@ function mountChrome() {
       e.stopPropagation();
       var p = part("activity-panel");
       if (!p) return;
-      var collapsed = p.classList.toggle("collapsed");
-      toggle.innerHTML = chevronSvg(collapsed ? "left" : "right");
-      toggle.setAttribute("aria-label", collapsed ? "Expand DevCDP panel" : "Collapse DevCDP panel");
-      try { localStorage.setItem(PANEL_KEY + (CFG.sessionId || "default"), collapsed ? "1" : "0"); } catch (_) {}
+      var hidden = p.classList.toggle("hidden");
+      try { localStorage.setItem(panelStorageKey(PANEL_VIS_KEY), hidden ? "0" : "1"); } catch (_) {}
+      // After hiding, the clicked button is display:none and focus is lost to the browser
+      // chrome — which breaks keyboard shortcuts like Ctrl+Alt+P. Restore focus to the page.
+      if (hidden) try { document.body.tabIndex = -1; document.body.focus(); document.body.removeAttribute("tabindex"); } catch (_) {}
     }, true);
   }
   var activityPanel = part("activity-panel");
@@ -948,21 +971,16 @@ function mountChrome() {
     restorePanelGeometry(activityPanel);
     wirePanelMovement(activityPanel, activityHead, resize);
   }
+  var resizeBottom = part("activity-resize-bottom");
+  if (activityPanel && resizeBottom) wireBottomResize(activityPanel, resizeBottom);
   var sessionChip = part("activity-session");
   if (sessionChip) sessionChip.textContent = "session " + String(CFG.sessionNumber || "?");
   var client = part("activity-client");
-  if (client) client.textContent = CFG.callerName || "MCP client";
+  if (client) client.textContent = S.panelState?.clientName || CFG.callerName || "AI client";
   var callerId = part("activity-id");
   if (callerId) callerId.textContent = CFG.callerId || CFG.sessionId || "session id unavailable";
   if (activityPanel && !activityPanel.__restored) {
     activityPanel.__restored = true;
-    var collapsed = false;
-    try { collapsed = localStorage.getItem(PANEL_KEY + (CFG.sessionId || "default")) === "1"; } catch (_) {}
-    activityPanel.classList.toggle("collapsed", collapsed);
-    if (toggle) {
-      toggle.innerHTML = chevronSvg(collapsed ? "left" : "right");
-      toggle.setAttribute("aria-label", collapsed ? "Expand DevCDP panel" : "Collapse DevCDP panel");
-    }
     var visible = true;
     try { visible = localStorage.getItem(panelStorageKey(PANEL_VIS_KEY)) !== "0"; } catch (_) {}
     activityPanel.classList.toggle("hidden", !visible);
@@ -1033,11 +1051,16 @@ function renderPanel(data) {
   if (CFG.activityPanel === false) return false;
   mountChrome();
   data = data || {};
-  var topic = part("activity-topic"); if (topic) topic.textContent = data.topic || "MCP debugging session";
-  var client = part("activity-client"); if (client) client.textContent = data.clientName || CFG.callerName || "MCP client";
+  var topic = part("activity-topic"); if (topic) topic.textContent = data.topic || data.clientName || CFG.callerName || "AI client";
+  var client = part("activity-client"); if (client) client.textContent = data.clientName || CFG.callerName || "AI client";
   var id = part("activity-id"); if (id) id.textContent = data.clientId || CFG.callerId || CFG.sessionId || "session id unavailable";
-  var goal = part("activity-goal"); if (goal) goal.textContent = data.goal || "No goal has been set yet.";
-  var expect = part("activity-expect"); if (expect) expect.querySelector("span").textContent = data.expectation || "Watching the browser for the next confirmed state.";
+  var goal = part("activity-goal");
+  if (goal) { goal.textContent = data.goal || ""; goal.style.display = data.goal ? "" : "none"; }
+  var expect = part("activity-expect");
+  if (expect) {
+    if (data.expectation) { expect.querySelector("span").textContent = data.expectation; expect.style.display = ""; }
+    else { expect.style.display = "none"; }
+  }
   var steps = Array.isArray(data.steps) ? data.steps : [];
   var done = steps.filter(function (x) { return x && x.status === "done"; }).length;
   var current = steps.findIndex(function (x) { return x && x.status !== "done" && x.status !== "blocked"; });
@@ -1129,7 +1152,26 @@ function applyAsk(ask) {
 
 S.setStatus = function (text, kind) { guard("setStatus", function () { mountChrome(); applyStatus({ text: text, kind: kind }); }); return true; };
 S.addActivity = function () { return false; };
-S.setSessionPanel = function (data) { guard("sessionPanel", function () { S.panelState = data || {}; renderPanel(S.panelState); }); return true; };
+S.setSessionPanel = function (data) {
+  guard("sessionPanel", function () {
+    S.panelState = data || {};
+    renderPanel(S.panelState);
+    // After 5s of silence on a "working" status, downgrade to Idle so the
+    // panel does not say Working indefinitely after the AI finishes its turn.
+    clearTimeout(S._idleTimer);
+    if ((data || {}).status === "working") {
+      S._idleTimer = setTimeout(function () {
+        guard("idleTimer", function () {
+          var el = part("activity-status");
+          if (el && S.panelState.status === "working") {
+            el.textContent = "Idle"; el.className = "activity-status done";
+          }
+        });
+      }, 5000);
+    }
+  });
+  return true;
+};
 S.toggleSessionPanel = function () {
   guard("toggleSessionPanel", function () {
     mountChrome();
@@ -1148,7 +1190,7 @@ S.isCollapsed = function () {
   var box = part("toasts"), p = part("panel");
   var noToasts = !box || box.children.length === 0;
   var side = part("activity-panel");
-  return !!(noToasts && p && !p.classList.contains("show") && side && side.classList.contains("collapsed"));
+  return !!(noToasts && p && !p.classList.contains("show") && side && side.classList.contains("hidden"));
 };
 
 S.collapse = function () {
@@ -1157,11 +1199,9 @@ S.collapse = function () {
     clearToasts();
     var c = part("chip"); if (c) c.classList.add("dim");
     var side = part("activity-panel");
-    var toggle = part("activity-toggle");
-    if (side && !side.classList.contains("collapsed")) {
-      side.classList.add("collapsed");
-      if (toggle) { toggle.textContent = "+"; toggle.setAttribute("aria-label", "Expand DevCDP panel"); }
-      try { localStorage.setItem(PANEL_KEY + (CFG.sessionId || "default"), "1"); } catch (_) {}
+    if (side && !side.classList.contains("hidden")) {
+      side.classList.add("hidden");
+      try { localStorage.setItem(panelStorageKey(PANEL_VIS_KEY), "0"); } catch (_) {}
     }
   });
   return true;
@@ -1177,7 +1217,7 @@ S.footprint = function () {
     if (id === "panel" && !el.classList.contains("show")) return;
     var r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return;
-    if (id === "activity-panel" && el.classList.contains("collapsed")) return;
+    if (id === "activity-panel" && el.classList.contains("hidden")) return;
     var entry = { part: id === "toasts" ? "toast" : id,
       w: Math.round(r.width), h: Math.round(r.height), area: Math.round(r.width * r.height) };
     if (id === "toasts") entry.messages = el.children.length;

@@ -48,6 +48,36 @@ defineTool({
 });
 
 defineTool({
+  name: "session_identify",
+  destructive: false,
+  description:
+    "Set the conversation identity in the DevCDP activity panel immediately — no plan or steps required. "
+    + "Call this right after devtools_connect so the user can see who is driving their browser. "
+    + "Use session_start later when you have a full investigation plan.",
+  args: {
+    session_name:  { type: "string", description: "Your conversation or session title, e.g. 'Forked Mru build'. Shown as the client name in the panel.", required: true },
+    session_topic: { type: "string", description: "One sentence describing what you are doing, e.g. 'Create a new item in maximised view'." },
+    goal:          { type: "string", description: "What you aim to accomplish." },
+  },
+  async handler(args, ctx) {
+    if (!String(args.session_name || "").trim()) fail(CODES.BAD_ARGS, "session_name was empty.", "Provide your conversation title.");
+    // Treat session_identify as starting a fresh context: clear any stale plan and
+    // expectation from a previous task so the panel doesn't show outdated information.
+    ctx.session.active = true;
+    ctx.session.sessionName = args.session_name.trim();
+    ctx.session.topic       = args.session_topic || null;
+    ctx.session.goal        = args.goal || null;
+    ctx.session.expectation = null;
+    ctx.session.steps       = [];
+    ctx.session.currentStepIdx = -1;
+    ctx.session.pendingAsk  = null;
+    ctx.recordActivity("session_identify", { name: args.session_name, topic: args.session_topic });
+    await ctx.conn.setBadge(`${args.session_name}`.slice(0, 90), null);
+    return { identified: true, session_name: ctx.session.sessionName };
+  },
+});
+
+defineTool({
   name: "session_start",
   destructive: false,
   description:

@@ -761,7 +761,7 @@ export class Connection {
       activityPanel: ctx.cfg.activityPanel,
       activityPanelOpacity: ctx.cfg.activityPanelOpacity,
       activityPanelMaxEntries: ctx.cfg.activityPanelMaxEntries,
-      callerName: ctx.caller?.name || "",
+      callerName: ctx.caller?.displayName || ctx.caller?.name || "",
       callerId: ctx.caller?.id || "",
       callerTopic: ctx.caller?.topic || "",
       captureValues: ctx.cfg.captureInputValues,
@@ -978,17 +978,19 @@ export class Connection {
    */
   async restoreOverlayState() {
     const ask = this.ctx.session.pendingAsk;
+    let restored = false;
     if (ask && !ask.captured) {
       await this.askInPage(ask.instruction);
       this.ctx.recordActivity("ask_restored", { instruction: ask.instruction, after: "navigation" });
       log.info("session", "re-showed the pending question after a navigation");
-      return true;
-    }
-    // No question, but the tab should still say who is driving it.
-    if (this.ctx.session.userHasControl) {
+      restored = true;
+    } else if (this.ctx.session.userHasControl) {
+      // No question, but the tab should still say who is driving it.
       await this.setBadge("you have control — DevCDP is watching", "ask");
     }
-    return false;
+    // Restore the session panel (client name, topic, goal) so the correct name shows after navigation (UI-10).
+    await this.setSessionPanel(this.ctx.sessionPanel?.()).catch(() => {});
+    return restored;
   }
 
   async askInPage(instruction) {

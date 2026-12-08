@@ -65,6 +65,20 @@ defineTool({
       newWindow: args.window === "new",
     });
 
+    // Reset session state on every new connection so the panel starts clean.
+    // Caller identity (name, displayName, topic) is preserved — it comes from the MCP
+    // client and doesn't change between tabs. Everything task-specific is cleared.
+    ctx.session.active = false;
+    ctx.session.goal = null;
+    ctx.session.expectation = null;
+    ctx.session.topic = null;
+    ctx.session.sessionName = null;
+    ctx.session.sessionId = null;
+    ctx.session.steps = [];
+    ctx.session.currentStepIdx = -1;
+    ctx.session.pendingAsk = null;
+    ctx.session.tools = [];
+
     // attach() escalates on its own when every tab is claimed, and rung 2 of that
     // ladder launches a browser — so the browser we end up in is not necessarily the
     // one we were asked for.
@@ -76,7 +90,9 @@ defineTool({
       ...(launched || escalated ? { launchedBrowser: launched || ctx.conn.launchedBrowser } : {}),
       ...(escalated ? { note: `Every tab on port ${args.port} was claimed, so this session launched its own browser on `
                             + `port ${ctx.conn.port}.` } : {}),
-      next: "source_search to find the code, debugger_set_breakpoint, trigger it, debugger_get_capture.",
+      next: "Call session_identify NOW with your conversation title (session_name) and goal — no steps required. "
+        + "This fills the DevCDP activity panel the user is watching. "
+        + "Then continue your work. Call session_start later when you have an ordered investigation plan with steps.",
     };
   },
 });
