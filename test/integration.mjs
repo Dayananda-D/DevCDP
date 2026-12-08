@@ -117,7 +117,9 @@ try {
   // "list_tabs returned 2 tabs, expected 1" and a phantom adopted tab.
   const profileBase = fs.mkdtempSync(path.join(os.tmpdir(), "devcdp-test-profile-"));
 
-  ctx = createContext({ port, memoryDir, badge: true, chromeProfileBase: profileBase });
+  // preferredBrowser pinned: "auto" follows the machine's default browser, and the
+  // suite's results must not depend on which machine runs it.
+  ctx = createContext({ port, memoryDir, badge: true, chromeProfileBase: profileBase, preferredBrowser: "chrome" });
   ctx.conn   = new Connection(ctx);
   ctx.memory = new MemoryStore(ctx.cfg);
 
