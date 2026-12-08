@@ -1471,6 +1471,53 @@ try {
     } finally { bare.registry.releaseAll(); }
   });
 
+  await check("the plan survives navigation: panel redrawn in the new document (FDBK-PLAN)", async () => {
+    await call(ctx, "session_start", {
+      goal: "survive the reload", expectation: "the plan is still on screen after navigation",
+      steps: [{ id: "p1", description: "reload the page" }, { id: "p2", description: "see the plan still there" }],
+    });
+    try {
+      await call(ctx, "page_reload", {});
+
+      // The server's DOMContentLoaded/load push must repopulate the fresh agent
+      // without any further tool call.
+      await until(async () => {
+        const v = await call(ctx, "console_evaluate", { expression:
+          "(window.__devcdp && window.__devcdp.panelState && (window.__devcdp.panelState.steps || []).length) || 0" });
+        return v.value === 2 ? v : null;
+      }, { what: "the panel to recover both plan steps after the reload" });
+
+      // That push must leave a per-tab copy, so the NEXT document can redraw at
+      // mount instead of waiting out the load event.
+      const stored = await call(ctx, "console_evaluate", { expression: `(function () {
+        var k = Object.keys(sessionStorage).filter(function (x) { return x.indexOf('__devcdp_panel_state_') === 0; })[0];
+        if (!k) return 'missing';
+        var v = JSON.parse(sessionStorage.getItem(k));
+        return (v && v.data && (v.data.steps || []).length === 2) ? 'ok' : 'wrong';
+      })()` });
+      assert.equal(stored.value, "ok", "the push must persist the panel state per-tab");
+
+      // The agent-side restore, deterministically: blank the live state and redraw
+      // from the stored copy — what a fresh agent does at mount.
+      const restored = await call(ctx, "console_evaluate", { expression:
+        "window.__devcdp.panelState = null; window.__devcdp.restorePanelFromStore();"
+        + " (window.__devcdp.panelState && (window.__devcdp.panelState.steps || []).length) || 0" });
+      assert.equal(restored.value, 2, "restorePanelFromStore must redraw the plan");
+
+      // A copy older than 10 minutes must be ignored, not drawn as current.
+      const stale = await call(ctx, "console_evaluate", { expression: `(function () {
+        var k = Object.keys(sessionStorage).filter(function (x) { return x.indexOf('__devcdp_panel_state_') === 0; })[0];
+        var v = JSON.parse(sessionStorage.getItem(k)); v.t = Date.now() - 11 * 60000;
+        sessionStorage.setItem(k, JSON.stringify(v));
+        window.__devcdp.panelState = null; window.__devcdp.restorePanelFromStore();
+        return window.__devcdp.panelState ? 'restored' : 'ignored';
+      })()` });
+      assert.equal(stale.value, "ignored", "a stale copy must not masquerade as the current plan");
+    } finally {
+      await call(ctx, "session_end", {}).catch(() => {});
+    }
+  });
+
   await check("page_reload(clear_state) wipes origin storage and service workers (FDBK-4)", async () => {
     await call(ctx, "console_evaluate", { expression:
       "localStorage.setItem('_ext:stale-bundle-cache', 'yesterday'); 'ok'" });
