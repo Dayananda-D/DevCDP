@@ -248,6 +248,65 @@ async function waitForPort(host, port, timeoutMs = 15000) {
   return false;
 }
 
+// ─── profile cloning ─────────────────────────────────────────────────────────
+// Chrome 136+ refuses remote debugging on the default profile outright, and the
+// directory of a RUNNING browser cannot be handed to a second instance anyway — so
+// "use my signed-in profile" has exactly one honest implementation: copy it and
+// debug on the copy. Logins present at snapshot time carry over; nothing done in
+// the debug browser ever flows back.
+
+// Pure weight, no identity: caches, GPU shader blobs and crash telemetry are the
+// bulk of a profile's size and carry none of its logins. Singleton* and lockfile
+// name the RUNNING browser's process and must never travel into a copy.
+const SNAPSHOT_SKIP = new Set([
+  "Cache", "Code Cache", "GPUCache", "GrShaderCache", "ShaderCache", "DawnCache",
+  "DawnGraphiteCache", "DawnWebGPUCache", "Service Worker", "Crashpad", "CrashpadMetrics",
+  "Snapshots", "component_crx_cache", "Safe Browsing", "OptimizationGuide",
+  "optimization_guide_model_store", "BrowserMetrics", "SingletonLock", "SingletonSocket",
+  "SingletonCookie", "lockfile", "RunningChromeVersion",
+]);
+
+/**
+ * Copy a user-data directory, skipping dead weight and tolerating locked files —
+ * the point is to snapshot a profile WHILE the user's own browser has it open, and
+ * that browser holds locks on a handful of databases. A skipped file costs a login
+ * on one site; refusing the whole snapshot would cost all of them.
+ */
+export function snapshotProfile(src, dst, skip = SNAPSHOT_SKIP) {
+  let copied = 0, skipped = 0;
+  const walk = (s, d) => {
+    let entries;
+    try { entries = fs.readdirSync(s, { withFileTypes: true }); } catch (_) { skipped++; return; }
+    fs.mkdirSync(d, { recursive: true });
+    for (const e of entries) {
+      if (skip.has(e.name)) { skipped++; continue; }
+      const sp = path.join(s, e.name), dp = path.join(d, e.name);
+      try {
+        if (e.isDirectory()) walk(sp, dp);
+        else if (e.isFile()) { fs.copyFileSync(sp, dp); copied++; }
+        else skipped++;                            // symlinks, sockets
+      } catch (_) { skipped++; }                   // locked by the running browser
+    }
+  };
+  walk(src, dst);
+  return { copied, skipped };
+}
+
+/** Where the everyday profile of this executable's browser lives, or null. */
+export function defaultUserDataDir(exe = "") {
+  const kind = /msedge|microsoft.edge/i.test(exe) ? "edge" : "chrome";
+  const home = os.homedir();
+  const candidates = {
+    win32: path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"),
+      kind === "edge" ? "Microsoft\\Edge\\User Data" : "Google\\Chrome\\User Data"),
+    darwin: path.join(home, "Library", "Application Support",
+      kind === "edge" ? "Microsoft Edge" : "Google/Chrome"),
+    linux: path.join(home, ".config", kind === "edge" ? "microsoft-edge" : "google-chrome"),
+  };
+  const dir = candidates[process.platform];
+  return dir && fs.existsSync(dir) ? dir : null;
+}
+
 /**
  * Launch an isolated Chrome. Detached so it outlives this MCP process — the user
  * keeps their browser if the agent goes away.
@@ -255,18 +314,34 @@ async function waitForPort(host, port, timeoutMs = 15000) {
 export async function launchChrome({ port, cfg, url = "about:blank", host = "localhost", freshProfile = false }) {
   const exe = findChrome(cfg.chromePath, cfg.preferredBrowser);
 
-  // chromeProfile: "isolated" (own directory per port), "default" (your everyday
-  // Chrome profile), or an explicit path. "Isolated" means isolated from the user's
-  // Chrome — the directory is stable per port, so localStorage, service workers and
-  // caches SURVIVE across sessions and environments. freshProfile gives a directory
-  // nothing has ever touched, for when that carried-over state is the problem.
+  // chromeProfile: "isolated" (own directory per port), "clone" (a copy of your
+  // everyday profile, so logins carry over), "default" (your everyday profile
+  // itself — Chrome 136+ refuses this), or an explicit path. "Isolated" means
+  // isolated from the user's Chrome — the directory is stable per port, so
+  // localStorage, service workers and caches SURVIVE across sessions and
+  // environments. freshProfile gives a directory nothing has ever touched — or,
+  // in clone mode, a snapshot taken right now.
   const mode = cfg.chromeProfile || "isolated";
-  let profile = null;
-  if (freshProfile) {
-    profile = path.join(cfg.chromeProfileBase || path.join(os.tmpdir(), "devcdp-chrome"),
-      `fresh-${port}-${Date.now().toString(36)}`);
+  const base = cfg.chromeProfileBase || path.join(os.tmpdir(), "devcdp-chrome");
+  let profile = null, clone = null;
+  if (mode === "clone") {
+    profile = path.join(base, `clone-${port}`);
+    const source = defaultUserDataDir(exe);
+    const haveSnapshot = fs.existsSync(path.join(profile, "Local State"));
+    if (!source) {
+      log.warn("launch", "chromeProfile 'clone': no everyday profile found for this browser — launching on the empty per-port copy instead");
+      clone = { source: null, snapshotted: false };
+    } else if (!haveSnapshot || freshProfile) {
+      const res = snapshotProfile(source, profile);
+      clone = { source, snapshotted: true, ...res };
+      log.info("launch", "snapshotted the everyday profile for debugging", { from: source, ...res });
+    } else {
+      clone = { source, snapshotted: false };      // reuse the earlier snapshot
+    }
+  } else if (freshProfile) {
+    profile = path.join(base, `fresh-${port}-${Date.now().toString(36)}`);
   } else if (mode === "isolated") {
-    profile = path.join(cfg.chromeProfileBase || path.join(os.tmpdir(), "devcdp-chrome"), `port-${port}`);
+    profile = path.join(base, `port-${port}`);
   } else if (mode !== "default") {
     profile = path.resolve(mode);
   }
@@ -345,7 +420,7 @@ export async function launchChrome({ port, cfg, url = "about:blank", host = "loc
 
   return {
     port, profile: profile || "(your default Chrome profile)",
-    profileMode: freshProfile ? "fresh" : mode,
+    profileMode: mode === "clone" ? "clone" : (freshProfile ? "fresh" : mode),
     // "Isolated" was read as "fresh" in the field, and a reconnect to a new
     // environment quietly called the previous environment's API out of carried-over
     // localStorage. Say what the directory actually is.
@@ -354,6 +429,21 @@ export async function launchChrome({ port, cfg, url = "about:blank", host = "loc
       profileNote: "This profile is persistent per port: localStorage, service workers and caches survive across "
                  + "sessions and environments. Pass fresh_profile:true to devtools_connect for one with none of that, "
                  + "or page_reload(clear_state:true) to reset the current origin.",
+    } : {}),
+    ...(clone ? {
+      profileClone: {
+        from: clone.source,
+        snapshotted: clone.snapshotted,
+        ...(clone.snapshotted ? { copied: clone.copied, skipped: clone.skipped } : {}),
+        note: clone.source
+          ? (clone.snapshotted
+              ? "This browser runs on a COPY of the everyday profile, taken just now: logins present at snapshot time "
+                + "carry over, nothing done here flows back, and files the running browser had locked were skipped — "
+                + "some sites may still ask to sign in."
+              : "This browser runs on a COPY of the everyday profile taken on an earlier launch. Pass "
+                + "fresh_profile:true to devtools_connect to take a new snapshot with today's logins.")
+          : "chromeProfile is 'clone' but no everyday profile was found for this browser, so the copy is empty.",
+      },
     } : {}),
     executable: exe, pid: child.pid,
     extensionLoaded: extension.loaded,
