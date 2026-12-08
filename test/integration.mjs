@@ -28,9 +28,7 @@ import "../src/tools/debugger.js";
 import "../src/tools/session.js";
 import "../src/tools/memory.js";
 import "../src/tools/discover.js";
-import "../src/tools/guide.js";
 import "../src/tools/settings.js";
-import "../src/tools/diagnose.js";
 
 const REGISTRY_DIR = path.join(os.tmpdir(), `devcdp-test-registry-${process.pid}`);
 process.env.DEVCDP_REGISTRY_DIR = REGISTRY_DIR;
@@ -925,6 +923,64 @@ try {
     assert.match(String(res.path), /button/);
   });
 
+  await check("text targeting climbs to the control that owns the text (FDBK-11)", async () => {
+    // The visible words live in an <h4> inside the button — the field case where the
+    // click was delivered to the heading and the application ignored it.
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button');
+      b.id = 'wrapped-ctl';
+      b.innerHTML = '<h4 style="margin:0">Continue shopping</h4>';
+      document.body.appendChild(b);
+      window.__wrapHits = 0;
+      b.addEventListener('click', function(e){ if (e.isTrusted) window.__wrapHits++; });
+      'ok'` });
+    const res = await call(ctx, "ui_click", { text: "Continue shopping" });
+    assert.equal(res.clicked.tag, "button", "must resolve to the button, not the inner h4");
+    const hits = (await call(ctx, "console_evaluate", { expression: "window.__wrapHits" })).value;
+    assert.equal(hits, 1, "the trusted click must reach the control");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('wrapped-ctl').remove(); 'ok'" });
+  });
+
+  await check("selector + text is an AND, never a silent widening (FDBK-2)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var wrap = document.createElement('div'); wrap.id = 'and-rows';
+      wrap.innerHTML = '<div class="trow">Alpha</div><div class="trow">Bravo</div><div class="trow" id="row-charlie">Charlie</div>';
+      document.body.appendChild(wrap); 'ok'` });
+    const res = await call(ctx, "ui_click", { selector: ".trow", text: "Charlie" });
+    assert.equal(res.clicked.id, "row-charlie", "must act on the element matching BOTH criteria");
+    assert.ok(!res.matched || res.matched === 1, "both criteria together must narrow to one row");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('and-rows').remove(); 'ok'" });
+  });
+
+  await check("a click under the activity panel reaches the app, not the panel (FDBK-1)", async () => {
+    // Park a control in the top-right strip where the activity panel sits.
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button'); b.id = 'under-panel'; b.textContent = 'Under the panel';
+      b.style.cssText = 'position:fixed;top:60px;right:40px;z-index:1;width:220px;height:40px';
+      document.body.appendChild(b);
+      window.__underHits = 0;
+      b.addEventListener('click', function(e){ if (e.isTrusted) window.__underHits++; });
+      'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#under-panel" });
+    assert.equal(res.clicked.id, "under-panel");
+    const hits = (await call(ctx, "console_evaluate", { expression: "window.__underHits" })).value;
+    assert.equal(hits, 1, "the trusted click must pass through DevCDP's own overlay");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('under-panel').remove(); 'ok'" });
+  });
+
+  await check("an action that opens a new tab says so (FDBK-13)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button'); b.id = 'opener'; b.textContent = 'Open popup';
+      b.addEventListener('click', function(){ window.open(location.href + '?popup=1', '_blank'); });
+      document.body.appendChild(b); 'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#opener" });
+    assert.ok(res.caused.newTabs?.length === 1,
+      `the new tab must be reported, got ${JSON.stringify(res.caused.newTabs)}`);
+    assert.match(res.caused.newTabNote, /ORIGINAL tab/);
+    try { await ctx.conn.client.Target.closeTarget({ targetId: res.caused.newTabs[0].targetId }); } catch (_) {}
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('opener').remove(); 'ok'" });
+  });
+
   await check("ui_click refuses to guess when the target is not there", async () => {
     await assert.rejects(
       () => call(ctx, "ui_click", { selector: "#does-not-exist", timeout_ms: 300 }),
@@ -1093,6 +1149,24 @@ try {
         assert.equal(e.details.matched, 1, "it must say the element was found, not imply it was missing");
         return true;
       });
+  });
+
+  await check("ui_wait_for never satisfies against the hidden <title> (FDBK-12)", async () => {
+    // Waiting for a screen name used to match the document <title> and report
+    // matched + hidden + tag:title — saying nothing about whether the screen rendered.
+    await call(ctx, "console_evaluate", { expression: "document.title = 'ZebraScreenName'; 'ok'" });
+    await assert.rejects(
+      () => call(ctx, "ui_wait_for", { text: "ZebraScreenName", timeout_ms: 500 }),
+      e => {
+        assert.equal(e.code, "TIMEOUT");
+        assert.equal(e.details.matched, 0, `the <title> must not count as a match, got ${JSON.stringify(e.details)}`);
+        return true;
+      });
+  });
+
+  await check("a camelCase timeout is folded into timeout_ms, not rejected (FDBK-23)", async () => {
+    const res = await call(ctx, "ui_wait_for", { selector: "[data-testid=save-order]", timeoutMs: 3000 });
+    assert.equal(res.met, true, "the alias must behave exactly like timeout_ms");
   });
 
   await check("ui_check sets a state instead of toggling blindly", async () => {
@@ -1307,6 +1381,108 @@ try {
         assert.match(e.hint, /ui_inspect|dom_query/);
         return true;
       });
+  });
+
+  await check("repeated identical logs collapse so real errors fit the limit (FDBK-15)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      for (var i = 0; i < 40; i++) console.log('[heartbeat] trace ping');
+      console.error('the one real failure');
+      'ok'` });
+    await sleep(300);
+    const res = await call(ctx, "console_get_logs", { limit: 10 });
+    const texts = res.logs.map(l => String(l.text));
+    assert.ok(texts.some(t => t.includes("the one real failure")),
+      `the error must survive the heartbeat flood, got: ${JSON.stringify(texts)}`);
+    const hb = res.logs.find(l => String(l.text).includes("[heartbeat]"));
+    assert.ok(hb && hb.repeats >= 39, `the flood must collapse to one entry with repeats, got ${JSON.stringify(hb)}`);
+
+    const excluded = await call(ctx, "console_get_logs", { limit: 10, exclude: "[heartbeat]" });
+    assert.ok(!excluded.logs.some(l => String(l.text).includes("[heartbeat]")), "exclude must drop the chatty source");
+  });
+
+  await check("a blocked click names the dialog, not just an anonymous backdrop (FDBK-14)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var mask = document.createElement('div');
+      mask.id = 'x-mask';
+      mask.style.cssText = 'position:fixed;inset:0;z-index:2147480000;background:rgba(0,0,0,.3)';
+      var dlg = document.createElement('div');
+      dlg.setAttribute('role', 'alertdialog');
+      dlg.style.cssText = 'position:fixed;top:40%;left:40%;background:#fff;padding:20px;z-index:2147480001';
+      dlg.innerHTML = '<h2>Confirm removal</h2><p>Remove order 41?</p><button>Remove</button><button>Cancel</button>';
+      document.body.appendChild(mask); document.body.appendChild(dlg); 'ok'` });
+
+    await assert.rejects(
+      () => call(ctx, "ui_click", { testid: "save-order", timeout_ms: 600 }),
+      e => {
+        assert.equal(e.details.reason, "covered");
+        assert.ok(e.details.dialogOpen, `the open dialog must be named, got ${JSON.stringify(e.details)}`);
+        assert.match(String(e.details.dialogOpen.title || e.details.dialogOpen.message), /Confirm removal|Remove order/);
+        assert.ok(e.details.dialogOpen.buttons.includes("Remove"), "its buttons must be listed");
+        return true;
+      });
+    await call(ctx, "console_evaluate", { expression:
+      "document.getElementById('x-mask').remove(); document.querySelector('[role=alertdialog]').remove(); 'ok'" });
+  });
+
+  await check("since_seq arms a wait at the action, not after it (FDBK-18)", async () => {
+    await call(ctx, "console_evaluate", { expression: "fetch('/api/orders'); 'ok'" });
+    await until(async () => {
+      const n = await call(ctx, "network_get_requests", { url_filter: "/api/orders", limit: 1 });
+      return n.requests.length ? n : null;
+    }, { what: "the first orders request" });
+
+    // Arm: note the cursor, THEN trigger. The pre-existing completed request must
+    // not satisfy the wait; the one fired after the cursor must.
+    const armed = (await call(ctx, "network_get_requests", { limit: 1 })).nextSeq;
+    await call(ctx, "console_evaluate", { expression: "fetch('/api/orders?after-arm=1'); 'ok'" });
+    const res = await call(ctx, "network_wait_for_request", { url_filter: "/api/orders", since_seq: armed, timeout_ms: 8000 });
+    assert.match(res.matched.url, /after-arm=1/, "only the post-arm request may satisfy the wait");
+  });
+
+  await check("SSE traffic is captured per message (FDBK-17)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      window.__sseDone = false;
+      var es = new EventSource('/api/stream');
+      var got = 0;
+      es.addEventListener('tick', function(){ if (++got >= 3) { es.close(); window.__sseDone = true; } });
+      es.onerror = function(){ es.close(); window.__sseDone = true; };
+      'ok'` });
+    await until(async () => {
+      const v = await call(ctx, "console_evaluate", { expression: "window.__sseDone" });
+      return v.value === true ? v : null;
+    }, { what: "the SSE stream to finish" });
+
+    const res = await call(ctx, "network_get_messages", { kind: "sse", url_filter: "/api/stream" });
+    assert.ok(res.count >= 3, `all three events must be captured per message, got ${res.count}`);
+    assert.equal(res.messages[0].eventName, "tick");
+    assert.match(res.messages[0].data, /"n":1/);
+  });
+
+  await check("session_start works before any browser is connected (FDBK-21)", async () => {
+    const bare = createContext({ port: 65000, memoryDir, badge: false });
+    bare.conn = new Connection(bare);
+    try {
+      const res = await call(bare, "session_start", {
+        goal: "plan before launch", expectation: "the plan is staged server-side",
+        steps: [{ id: "s1", description: "launch the browser" }],
+      });
+      assert.equal(res.started, true, "the plan must be stageable with no browser");
+      assert.equal(res.totalSteps, 1);
+    } finally { bare.registry.releaseAll(); }
+  });
+
+  await check("page_reload(clear_state) wipes origin storage and service workers (FDBK-4)", async () => {
+    await call(ctx, "console_evaluate", { expression:
+      "localStorage.setItem('_ext:stale-bundle-cache', 'yesterday'); 'ok'" });
+    const res = await call(ctx, "page_reload", { clear_state: true });
+    assert.equal(res.bypassedCache, true, "clear_state must also bypass the HTTP cache");
+    assert.ok(res.clearedState?.types.includes("service_workers"), "service workers must be in the clear");
+    assert.ok(res.clearedState?.types.includes("local_storage"), "localStorage must be in the clear");
+    await until(async () => {
+      const v = await call(ctx, "console_evaluate", { expression:
+        "document.readyState !== 'loading' ? String(localStorage.getItem('_ext:stale-bundle-cache')) : null" });
+      return v.value === "null" ? v : null;
+    }, { what: "the reloaded page to show cleared localStorage" });
   });
 
   // ── network ───────────────────────────────────────────────────────────────
@@ -1643,10 +1819,13 @@ try {
 
         await call(gCtx, "devtools_connect", { port: gPort, target: `url-match:${fixture.origin}` });
 
+        // Same reasoning as the load check above: the suite runs several browsers at
+        // once, and a service worker that groups in two seconds on an idle machine
+        // takes much longer here. A short window tests the machine, not the feature.
         const grouped = await until(async () => {
           const st = await call(gCtx, "devtools_status", {});
           return st.tabGrouping?.grouped ? st.tabGrouping : null;
-        }, { timeout: 15000, interval: 700, what: "the tab to be put in a Chrome tab group" });
+        }, { timeout: 30000, interval: 700, what: "the tab to be put in a Chrome tab group" });
 
         assert.ok(Number.isInteger(grouped.groupId), `no group id: ${JSON.stringify(grouped)}`);
         assert.equal(grouped.color, "blue", "the group must match the border colour");
@@ -1777,7 +1956,7 @@ try {
     assert.ok(s.settings.browser, "browser options must be listed");
     // A setting at its default is reported as a bare value; only an overridden one
     // carries {value, from}.
-    assert.equal(s.settings.toasts.toastCorner, "tr");
+    assert.equal(s.settings.toasts.toastCorner, "bc");
     assert.ok(s.files.editThisOne, "must say which file to edit");
     assert.ok(Array.isArray(s.files.searched) && s.files.searched.length >= 4);
     assert.match(s.precedence, /environment variables/);
@@ -1819,7 +1998,7 @@ try {
     assert.equal(fresh._meta.provenance.badgeCorner, file, "provenance must name the file");
     assert.ok(fresh._meta.unknownKeys.includes("nonsenseKey"),
       "an unrecognised key must be reported, not silently ignored");
-    assert.equal(fresh.toastCorner, "tr",
+    assert.equal(fresh.toastCorner, "bc",
       "the messages keep their own corner and must not be dragged along by badgeCorner");
 
     // And the value must reach the page, not just the config object.
@@ -1874,11 +2053,12 @@ try {
     assert.ok(stacked.count > 1, `messages should stack, saw ${stacked.count}`);
     assert.ok(stacked.count <= ctx.cfg.toastMaxVisible, `stack must be capped at ${ctx.cfg.toastMaxVisible}, saw ${stacked.count}`);
     assert.match(stacked.bg, /rgba\(/, "must be translucent");
-    // The messages stay top-right even though the badge is centred — they are a
-    // stream to glance at, not something anchored to the draggable chip.
-    assert.ok(stacked.right > stacked.viewportWidth - 400,
-      `messages belong top-right, got right=${stacked.right} of ${stacked.viewportWidth}`);
-    assert.ok(stacked.top < 200, `messages belong top-right, got top=${stacked.top}`);
+    // The messages keep their own bottom-centre corner even though the badge is
+    // centred top — they are a stream to glance at, not anchored to the chip.
+    const mid = (stacked.left + stacked.right) / 2;
+    assert.ok(Math.abs(mid - stacked.viewportWidth / 2) < stacked.viewportWidth / 4,
+      `messages belong bottom-centre, got left=${stacked.left} right=${stacked.right} of ${stacked.viewportWidth}`);
+    assert.ok(stacked.top > 200, `messages belong at the bottom, got top=${stacked.top}`);
 
     // They must clear themselves without anyone asking.
     await until(async () => (await state()).count === 0,

@@ -26,7 +26,7 @@ const GROUPS = {
   privacy: ["captureInputValues", "maxPostDataBytes"],
   knowledge: ["docsRoot", "sharedMemoryDir", "memoryDir", "apiProbePaths"],
   app: ["dialogSelectors", "testAttributes"],
-  buffers: ["consoleBufferSize", "networkBufferSize", "mutationBufferSize", "activityBufferSize"],
+  buffers: ["consoleBufferSize", "networkBufferSize", "mutationBufferSize", "activityBufferSize", "streamBufferSize", "maxStreamMessageBytes"],
 };
 
 defineTool({

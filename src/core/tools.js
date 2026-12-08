@@ -152,11 +152,23 @@ export function resolveArgs(tool, raw = {}) {
   const out  = {};
   const problems = [];
 
-  const unknown = Object.keys(raw).filter(k => !(k in spec) && k !== "quiet");
+  // Fold declared aliases into their real names first, so a common wrong guess
+  // (timeoutMs for timeout_ms) works instead of failing the whole call.
+  const supplied = { ...raw };
+  for (const [argName, s] of Object.entries(spec)) {
+    for (const alias of s.aliases || []) {
+      if (supplied[alias] !== undefined) {
+        if (supplied[argName] === undefined) supplied[argName] = supplied[alias];
+        delete supplied[alias];
+      }
+    }
+  }
+
+  const unknown = Object.keys(supplied).filter(k => !(k in spec) && k !== "quiet");
   if (unknown.length) problems.push(`unknown argument(s): ${unknown.join(", ")}`);
 
   for (const [argName, s] of Object.entries(spec)) {
-    const given = raw[argName];
+    const given = supplied[argName];
 
     if (given === undefined || given === null) {
       if (s.required) { problems.push(`missing required argument "${argName}" (${s.description})`); continue; }

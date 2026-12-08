@@ -1,6 +1,6 @@
 import assert from "assert";
 import { getTool, resolveArgs } from "../src/core/tools.js";
-import "../src/tools/diagnose.js";
+import "../src/tools/connect.js";
 
 const tool = getTool("devcdp_triage");
 assert.ok(tool, "devcdp_triage must be registered");

@@ -76,6 +76,7 @@ export class NetworkStore {
   constructor(limit) {
     this.limit   = limit;
     this.map     = new Map();
+    this.seq     = 0;
     this.dropped = 0;
     this.version = 0;
     this.listeners = new Set();
@@ -95,6 +96,9 @@ export class NetworkStore {
 
   start(requestId, entry) {
     this.version++;
+    // A monotonic seq per request is what makes arm-at-action waits possible:
+    // "only a request recorded after this point" is a seq comparison, not a race.
+    entry.seq = ++this.seq;
     this.map.set(requestId, entry);
     while (this.map.size > this.limit) {
       this.map.delete(this.map.keys().next().value);
@@ -113,8 +117,9 @@ export class NetworkStore {
     return {
       count: this.map.size,
       version: this.version,
+      nextSeq: this.seq,
       dropped: this.dropped,
-      ...(this.dropped ? { note: `${this.dropped} older requests evicted (buffer holds ${this.limit})` } : {}),
+      ...(this.dropped ? { note: `${this.dropped} older requests evicted (buffer holds ${this.limit} — raise networkBufferSize in settings to keep more)` } : {}),
     };
   }
 }

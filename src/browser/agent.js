@@ -506,6 +506,12 @@ function buildChrome() {
   root.innerHTML =
     "<style>" +
     ":host{all:initial}" +
+    // Input guard: while the server is dispatching trusted input, nothing we draw may
+    // receive it. The activity panel is pointer-events:auto by design (it has buttons),
+    // which means a real CDP click aimed at an app element underneath it is swallowed
+    // by the panel — reported as delivered, never seen by the application. The server
+    // sets this attribute around every dispatch; !important outranks the panel's rule.
+    ":host([data-devcdp-noinput]) *{pointer-events:none!important}" +
     // A 1px line, with the presence carried by a soft inward fade rather than by
     // line weight — visible at a glance without drawing a hard frame around the app.
     //
@@ -614,8 +620,8 @@ function buildChrome() {
       '<div class="toasts" id="toasts"></div>' +
       '<div class="panel" id="panel"><div class="q" id="q"></div><div class="btn" id="btn">I\\u2019ve done it \\u2713</div></div>' +
     '</div>' +
-    '<aside class="activity-panel" id="activity-panel" aria-label="DevCDP session activity"><header class="activity-head"><div class="activity-headbar"><button class="activity-toggle" id="activity-toggle" aria-label="Hide DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></svg></button><span class="activity-name">DevCDP</span><span class="activity-chip" id="activity-session"></span><span class="activity-status" id="activity-status">Working</span></div><div class="activity-caller"><div class="activity-client" id="activity-client"></div><div class="activity-topic" id="activity-topic"></div><div class="activity-id" id="activity-id"></div></div></header><div class="activity-body" id="activity-body"><section class="activity-section"><h3 class="activity-label">Goal</h3><p class="activity-goal" id="activity-goal"></p><p class="activity-expect" id="activity-expect"><b>Expect</b> <span></span></p></section><section class="activity-section"><div class="activity-planhead"><h3 class="activity-label">Plan</h3><span class="activity-value" id="activity-count"></span></div><div class="activity-progress" id="activity-progress"></div><ol class="activity-steps" id="activity-steps"></ol></section><section class="activity-section"><h3 class="activity-label">Tools used</h3><ul class="activity-tools" id="activity-tools"></ul></section></div><footer class="activity-foot"><span style="display:flex;align-items:center;gap:4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5" r="2.5"/><path d="M2.5 14c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/></svg>Take control · Ctrl+Shift+D</span><span style="display:flex;align-items:center;gap:4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5"/><line x1="10.5" y1="1.5" x2="10.5" y2="14.5"/></svg>Toggle panel · Ctrl+Alt+P</span></footer><div class="activity-resize" id="activity-resize" title="Drag left edge to resize width"></div><div class="activity-resize-bottom" id="activity-resize-bottom" title="Drag bottom edge to resize height"></div></aside>' +
-    '<button class="activity-show" id="activity-show" aria-label="Show DevCDP panel" title="Show DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5 10.75 8l-4.5 4.5"/></svg></button>' +
+    '<aside class="activity-panel" id="activity-panel" aria-label="DevCDP session activity"><header class="activity-head"><div class="activity-headbar"><button class="activity-toggle" id="activity-toggle" aria-label="Hide DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5 10.75 8l-4.5 4.5"/></svg></button><span class="activity-name">DevCDP</span><span class="activity-chip" id="activity-session"></span><span class="activity-status" id="activity-status">Working</span></div><div class="activity-caller"><div class="activity-client" id="activity-client"></div><div class="activity-topic" id="activity-topic"></div><div class="activity-id" id="activity-id"></div></div></header><div class="activity-body" id="activity-body"><section class="activity-section"><h3 class="activity-label">Goal</h3><p class="activity-goal" id="activity-goal"></p><p class="activity-expect" id="activity-expect"><b>Expect</b> <span></span></p></section><section class="activity-section"><div class="activity-planhead"><h3 class="activity-label">Plan</h3><span class="activity-value" id="activity-count"></span></div><div class="activity-progress" id="activity-progress"></div><ol class="activity-steps" id="activity-steps"></ol></section><section class="activity-section"><h3 class="activity-label">Tools used</h3><ul class="activity-tools" id="activity-tools"></ul></section></div><footer class="activity-foot"><span style="display:flex;align-items:center;gap:4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5" r="2.5"/><path d="M2.5 14c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/></svg>Take control · Ctrl+Shift+D</span><span style="display:flex;align-items:center;gap:4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5"/><line x1="10.5" y1="1.5" x2="10.5" y2="14.5"/></svg>Toggle panel · Ctrl+Alt+P</span></footer><div class="activity-resize" id="activity-resize" title="Drag left edge to resize width"></div><div class="activity-resize-bottom" id="activity-resize-bottom" title="Drag bottom edge to resize height"></div></aside>' +
+    '<button class="activity-show" id="activity-show" aria-label="Show DevCDP panel" title="Show DevCDP panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></svg></button>' +
     '<div class="cur" id="cur"></div>' +
     '<div class="tip" id="tip"></div>';
 
@@ -840,6 +846,45 @@ S.clearPointer = function () {
   return true;
 };
 S.cursorVisible = function () { var c = part("cur"); return !!(c && c.classList.contains("on")); };
+
+// Pointer-position echo, always on and independent of the badge: the server dispatches
+// a trusted move and reads back where the page actually saw it. Browser zoom scales CSS
+// pixels while CDP input coordinates do not follow, so a dispatched point lands short of
+// the target — and the echo is the only version-proof way to measure that misdirection.
+if (!S.installed.pointerEcho) {
+  guard("pointerEcho", function () {
+    document.addEventListener("pointermove", function (e) {
+      S._lastMove = { x: e.clientX, y: e.clientY, t: Date.now() };
+    }, { passive: true, capture: true });
+    S.installed.pointerEcho = true;
+  });
+}
+S.lastMove = function () { return S._lastMove || null; };
+
+/**
+ * Make the entire overlay pointer-transparent while the server dispatches input, so
+ * the activity panel can never swallow a trusted click aimed underneath it. Left on
+ * after a hover on purpose — releasing would recompute :hover and close the menu the
+ * hover just opened. Auto-releases so the panel is never left dead to the user if
+ * the releasing call never arrives (navigation mid-action, server gone).
+ */
+var inputGuardTimer = null;
+S.inputGuard = function (on) {
+  guard("inputGuard", function () {
+    var h = document.getElementById("devcdp-badge-host");
+    if (!h) return;
+    if (inputGuardTimer) { clearTimeout(inputGuardTimer); inputGuardTimer = null; }
+    if (on) {
+      h.setAttribute("data-devcdp-noinput", "");
+      inputGuardTimer = setTimeout(function () {
+        guard("inputGuardRelease", function () { h.removeAttribute("data-devcdp-noinput"); });
+      }, 10000);
+    } else {
+      h.removeAttribute("data-devcdp-noinput");
+    }
+  });
+  return true;
+};
 
 function part(id) {
   var h = document.getElementById("devcdp-badge-host");

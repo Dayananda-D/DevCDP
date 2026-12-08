@@ -572,6 +572,41 @@ export class Connection {
       if (req) req.bytes = encodedDataLength;
     });
 
+    // ── streaming: one record per message, not one per connection ──
+    // SSE events and WebSocket frames never show up as requests, so a duplicate-
+    // notification bug used to need the client's handler wrapped in-page just to
+    // count messages. Chrome already reports each one; keep them readable.
+    const clipMsg = s => String(s ?? "").slice(0, ctx.cfg.maxStreamMessageBytes || 2048);
+    c.Network.eventSourceMessageReceived(({ requestId, timestamp, eventName, eventId, data }) => {
+      ctx.streams.push({
+        kind: "sse", requestId,
+        url: ctx.network.get(requestId)?.url || null,
+        eventName: eventName || null, eventId: eventId || null,
+        data: clipMsg(data), bytes: String(data ?? "").length,
+        timestamp,
+      });
+    });
+    c.Network.webSocketCreated(({ requestId, url }) => {
+      ctx.wsUrls.set(requestId, url);
+      ctx.streams.push({ kind: "ws-open", requestId, url, timestamp: Date.now() / 1000 });
+    });
+    const wsFrame = kind => ({ requestId, timestamp, response }) => {
+      ctx.streams.push({
+        kind, requestId,
+        url: ctx.wsUrls.get(requestId) || null,
+        opcode: response?.opcode,
+        data: response?.opcode === 2 ? "(binary frame)" : clipMsg(response?.payloadData),
+        bytes: String(response?.payloadData ?? "").length,
+        timestamp,
+      });
+    };
+    c.Network.webSocketFrameReceived(wsFrame("ws-in"));
+    c.Network.webSocketFrameSent(wsFrame("ws-out"));
+    c.Network.webSocketClosed(({ requestId, timestamp }) => {
+      ctx.streams.push({ kind: "ws-close", requestId, url: ctx.wsUrls.get(requestId) || null, timestamp });
+      ctx.wsUrls.delete(requestId);
+    });
+
     // ── execution contexts, so DOM/eval can reach iframes too (DOM-1) ──
     c.Runtime.executionContextCreated(({ context }) => {
       ctx.contexts.set(context.id, {
@@ -1241,6 +1276,9 @@ export class Connection {
       const w = waiters[i];
       if (!req.url.includes(w.filter)) continue;
       if (w.method && req.method !== w.method) continue;
+      // Armed-at-action: a request STARTED before the arm point must not satisfy
+      // the wait, even when it completes during it.
+      if (w.sinceSeq != null && (req.seq ?? 0) <= w.sinceSeq) continue;
       clearTimeout(w.timer);
       waiters.splice(i, 1);
       w.resolve(req);                 // NET-2 — the actual request, not a rescan

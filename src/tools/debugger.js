@@ -401,12 +401,29 @@ defineTool({
     + "is frozen while held, so DevCDP releases it automatically after maxPauseMs if you have not resumed — no human "
     + "ever has to press resume in Chrome.",
   async handler(_args, ctx) {
+    // Probe BEFORE pausing — nothing can be evaluated afterwards. A long pause wedges
+    // IndexedDB transactions process-wide, the app's failures then look like product
+    // bugs, and they do not recover on resume; the page needs a reload.
+    let idb = 0;
+    try {
+      const { result } = await ctx.conn.eval(
+        "indexedDB && indexedDB.databases ? indexedDB.databases().then(d => d.length) : 0",
+        { awaitPromise: true, timeoutMs: 1500, label: "idb probe before pause" });
+      idb = Number(result?.value) || 0;
+    } catch (_) {}
+
     ctx.conn.holdUntilResumed = true;        // an explicit pause means "hold"
     await ctx.conn.client.Debugger.pause();
     return {
       pausing: true,
       heldUntilResumed: true,
       autoReleaseAfterMs: ctx.cfg.maxPauseMs,
+      ...(idb > 0 ? {
+        idbWarning: `This page has ${idb} IndexedDB database(s). Holding a pause beyond ~30s wedges IndexedDB `
+                  + "transactions process-wide; the resulting failures look exactly like product bugs and do NOT "
+                  + "recover on resume — the page must be reloaded. Keep the pause short, or use a breakpoint with "
+                  + "auto_resume (the default) which captures and releases by itself.",
+      } : {}),
       note: "Will pause on the next statement executed and stay there. Call debugger_resume when done; otherwise it is released automatically.",
     };
   },

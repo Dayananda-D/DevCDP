@@ -2,7 +2,7 @@
 
 **Generated from the tool registry — do not edit by hand.** Run `npm run docs` after changing a tool.
 
-82 tools. Every one is callable by name over MCP; the arguments below are exactly what the
+76 tools. Every one is callable by name over MCP; the arguments below are exactly what the
 server validates, with the defaults it applies.
 Every tool also accepts optional coordination metadata: `agent_id`, `request_id`, and `lease_id`; these are omitted from individual schemas to keep the tool surface compact.
 
@@ -22,7 +22,6 @@ Every tool also accepts optional coordination metadata: `agent_id`, `request_id`
 - [Session bookkeeping](#session-bookkeeping)
 - [Multi-agent coordination](#multi-agent-coordination)
 - [Learned memory](#learned-memory)
-- [Other](#other)
 
 ## Getting oriented
 
@@ -64,16 +63,20 @@ Attaching to a tab claims it, so no other DevCDP session can drive it. `sessions
 
 ### `devtools_connect`
 
-Attach to a Chrome tab over the DevTools Protocol and start observing it (console, network, DOM, debugger). Claims the tab so no other DevCDP session can drive it, marks it visibly in the browser, and reports what was loaded before we attached. Call this once at the start of a debugging session.
+Attach to a Chrome tab over the DevTools Protocol and start observing it (console, network, DOM, debugger). Claims the tab so no other DevCDP session can drive it, marks it visibly in the browser, and reports what was loaded before we attached. Call this once at the start of a debugging session. ALWAYS pass session_name (your conversation title, e.g. 'Fix login bug') and goal (what the user asked you to do) so the activity panel shows the right context immediately — the user is watching it.
 
 Arguments:
 
   - `host` · *string* · default `"localhost"` — Chrome host.
-  - `port` · *number* · default `9222` — Chrome remote-debugging port.
+  - `port` · *number* — Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222 — on a machine running several debug Chromes, pass it explicitly.
   - `target` · *string* · default `"visible"` — 'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring.
   - `browser` · *string* · default `"existing"` · one of `existing`, `new` — 'new' launches a separate isolated Chrome on the next free port — a browser no other session has touched.
+  - `fresh_profile` · *boolean* · default `false` — With browser:'new': use a brand-new empty profile instead of the persistent per-port one — no carried-over localStorage, service workers or caches from previous runs.
   - `allow_new_tab` · *boolean* · default `true` — If every tab is already claimed by another session, open a new one instead of failing.
   - `window` · *string* · default `"current"` · one of `current`, `new` — 'new' gives this session its own browser window — the fallback when Chrome tab groups are unavailable.
+  - `session_name` · *string* — REQUIRED in practice: your conversation or session title (e.g. 'Fix login bug'). Shown as the session name in the activity panel the user is watching. Always pass this.
+  - `session_topic` · *string* — One sentence describing what you are doing right now. Shown below the session name.
+  - `goal` · *string* — REQUIRED in practice: what the user asked you to do, verbatim or summarised. Shown in the Goal section of the panel. Always pass this.
 
 *Changes only DevCDP state; works without an attached tab.*
 
@@ -110,7 +113,7 @@ List the debuggable tabs in Chrome with their index, title, URL, whether each is
 Arguments:
 
   - `host` · *string* · default `"localhost"` — Chrome host.
-  - `port` · *number* · default `9222` — Chrome remote-debugging port.
+  - `port` · *number* — Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222.
   - `probe` · *boolean* · default `true` — Check which tab is really visible (one extra round trip).
 
 *Read-only; works without an attached tab.*
@@ -144,6 +147,7 @@ Reload the attached tab. Useful right after attaching, because console history a
 Arguments:
 
   - `bypass_cache` · *boolean* · default `false` — Ignore the HTTP cache (hard reload).
+  - `clear_state` · *boolean* · default `false` — Before reloading: unregister this origin's service workers and clear its Cache Storage, localStorage, IndexedDB and WebSQL, then reload bypassing the HTTP cache. The one reliable fix for a page serving a stale bundle after a redeploy. Cookies are kept, so logins survive.
 
 *Changes page or app state.*
 
@@ -169,6 +173,8 @@ Arguments:
   - `cursor` · *number* · default `0` — Return only entries with seq greater than this. 0 for everything held.
   - `since` · *string* — ISO timestamp lower bound.
   - `limit` · *number* · default `30` — Maximum entries to return (most recent first in the buffer order).
+  - `exclude` · *string* — Drop entries whose text contains this substring (case-insensitive) — for silencing a chatty source such as a heartbeat or trace logger that would otherwise fill the limit and hide real errors.
+  - `dedupe` · *boolean* · default `true` — Collapse identical repeated messages into one entry with a `repeats` count, so a message logged 400 times costs one slot instead of the whole limit. On by default.
   - `include_agent` · *boolean* · default `false` — Include DevCDP's own diagnostics, normally hidden so they cannot be mistaken for app errors.
   - `clear` · *boolean* · default `false` — Empty the buffer after reading.
 
@@ -231,7 +237,7 @@ Arguments:
 
 ### `network_wait_for_request`
 
-Block until a request whose URL contains url_filter completes, then return it. Event driven, so there is no polling. Call this immediately AFTER triggering the action, or pass a filter that has not fired yet — a request that already completed is returned straight away. Gives up after timeout_ms and tells you so.
+Block until a request whose URL contains url_filter completes, then return it. Event driven, so there is no polling. Arm-at-action: note nextSeq from network_get_requests BEFORE triggering, then pass since_seq here — a matching request that fired in the same tick as the trigger still satisfies the wait, and older traffic cannot satisfy it by accident. Without since_seq, any already-completed match is returned straight away. Gives up after timeout_ms and tells you so.
 
 Arguments:
 
@@ -239,6 +245,20 @@ Arguments:
   - `method` · *string* — Also require this HTTP method.
   - `timeout_ms` · *number* · default `15000` — Give up after this long.
   - `allow_existing` · *boolean* · default `true` — Satisfy immediately from an already-completed matching request.
+  - `since_seq` · *number* — Only satisfy from requests recorded after this point — the nextSeq value network_get_requests returned before you triggered the action. Closes the armed-too-late race without excluding same-tick requests.
+
+*Read-only.*
+
+### `network_get_messages`
+
+Per-message traffic on streaming connections captured since attach: SSE (EventSource) events and WebSocket frames, each with its timestamp, direction and payload. This is the tool for 'how many messages arrived, when, and what was in them' — counting duplicates, proving ordering — without wrapping the client's handler in the page. Pass cursor=nextCursor from a previous call to get only what is new.
+
+Arguments:
+
+  - `kind` · *string* · default `"all"` · one of `all`, `sse`, `ws` — Only this traffic: 'sse' events, 'ws' frames (both directions), or everything.
+  - `url_filter` · *string* — Only messages on connections whose URL contains this substring.
+  - `cursor` · *number* · default `0` — Return only entries with seq greater than this. 0 for everything held.
+  - `limit` · *number* · default `50` — Maximum messages to return (newest kept).
 
 *Read-only.*
 
@@ -348,9 +368,9 @@ Click an element, identified by CSS selector, visible text or test id. Waits unt
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -369,9 +389,9 @@ Set the value of a text field, textarea or contenteditable in one step: assign i
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -388,9 +408,9 @@ Type into a field one character at a time with real key events, through the same
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -410,9 +430,9 @@ Choose an option in a dropdown, by visible label or by value. Handles a native <
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -429,9 +449,9 @@ Set a checkbox or radio to a specific state, rather than toggling it blindly. Re
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -450,9 +470,9 @@ Arguments:
   - `key` · *string* — Named key: Enter, Tab, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space. Optional when keycode is supplied.
   - `keycode` · *number* — Numeric Windows/DOM virtual-key code, 0–65535. Optional when key is supplied.
   - `code` · *string* — Optional KeyboardEvent.code metadata for numeric keycode input, e.g. KeyA or F13.
-  - `selector` · *string* — CSS selector. Descends into open shadow roots. Optional: focuses this element first.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input. Optional: focuses this element first.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). Optional: focuses this element first.
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element. Optional: focuses this element first.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND). Optional: focuses this element first.
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND. Optional: focuses this element first.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -469,9 +489,9 @@ Move the pointer over an element and leave it there. Use before clicking anythin
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -521,9 +541,9 @@ Attach one or more local files to a file input, without opening the operating sy
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
@@ -539,14 +559,14 @@ Block until the page reaches a state: an element appears, disappears, becomes en
 
 Arguments:
 
-  - `selector` · *string* — CSS selector. Descends into open shadow roots.
-  - `text` · *string* — Visible text on the control. Matches the innermost element that carries it, and follows a <label> to its input.
-  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting).
+  - `selector` · *string* — CSS selector. Descends into open shadow roots. Combined with text or testid it is an AND — all given criteria must hold on the same element.
+  - `text` · *string* — Visible text on the control. Resolves to the control that owns the text (a button, not the <span> inside it), and follows a <label> to its input. With selector it narrows the selector's matches (AND).
+  - `testid` · *string* — Value of a test attribute (data-testid and friends — see the testAttributes setting). With selector or text it is an AND.
   - `role` · *string* — Narrow the matches to this ARIA role.
   - `exact` · *boolean* · default `false` — Require the whole text to match rather than a substring.
   - `nth` · *number* · default `0` — Which match to use when several qualify, 0-based.
   - `frame` · *string* · default `"main"` — 'main' (default) or a substring of a frame's origin/name. Single-page apps often render the screen you want in a child frame.
-  - `timeout_ms` · *number* · default `5000` — How long to wait for the element to become actionable before giving up.
+  - `timeout_ms` · *number* · default `5000` — How long to wait, in ms — up to 600000 (10 minutes) here, because some screens legitimately take minutes.
   - `state` · *string* · default `"visible"` · one of `visible`, `hidden`, `enabled`, `detached`, `stable` — What to wait for: 'visible' (default), 'hidden', 'enabled', 'detached', or 'stable' (present and no longer moving).
   - `contains_text` · *string* — Also require the element to contain this text.
 
@@ -875,9 +895,21 @@ Arguments:
 
 Optional. Useful for multi-step reproductions; a single question does not need it.
 
+### `session_identify`
+
+Set the conversation identity in the DevCDP activity panel immediately — no plan or steps required. Call this right after devtools_connect so the user can see who is driving their browser. Use session_start later when you have a full investigation plan.
+
+Arguments:
+
+  - `session_name` · *string* · **required** — Your conversation or session title, e.g. 'Forked Mru build'. Shown as the client name in the panel.
+  - `session_topic` · *string* — One sentence describing what you are doing, e.g. 'Create a new item in maximised view'.
+  - `goal` · *string* — What you aim to accomplish.
+
+*Changes only DevCDP state.*
+
 ### `session_start`
 
-Start the structured DevCDP side-panel session. Always provide the predefined Goal and Expectation fields, then provide the model's variable ordered Plan as steps. Include the AI client's conversation/session name and ID when available, such as 'Forked Mru build' and 'Made2Manage-E6'.
+Start the structured DevCDP side-panel session. Provide the predefined Goal and Expectation fields, then provide the model's variable ordered Plan as steps. Works before a browser is connected — the panel populates at the next devtools_connect. Pass session_name (your conversation title) if you did not already pass it to devtools_connect.
 
 Arguments:
 
@@ -885,13 +917,11 @@ Arguments:
   - `expectation` · *string* · **required** — Predefined Expectation field: what you expect the investigation to establish or observe.
   - `steps` · *array* · **required** — The variable model-generated Plan: ordered steps, each { id, description, actor }. actor is 'agent', 'user' or 'either'.
   - `topic` · *string* — Short human-readable topic shown in the DevCDP side panel.
-  - `client_name` · *string* — Optional AI/MCP client name shown in the side panel.
-  - `client_id` · *string* — Optional AI/MCP client or session identifier shown in the side panel.
   - `session_name` · *string* — AI client's conversation/session name, for example 'Forked Mru build'.
   - `session_id` · *string* — AI client's conversation/session ID, for example 'Made2Manage-E6'.
   - `session_topic` · *string* — AI client's human-readable topic or task description.
 
-*Changes only DevCDP state.*
+*Changes only DevCDP state; works without an attached tab.*
 
 ### `session_step_done`
 
@@ -956,135 +986,9 @@ Close the session and return a summary. Does not detach — call devtools_discon
 
 *Changes only DevCDP state; works without an attached tab.*
 
-### `session_agent_register`
-
-Register an agent identity in this DevCDP session so concurrent callers can be attributed, queued, and audited safely.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Stable identity for the agent, unique within this DevCDP session.
-  - `label` · *string* · default `""` — Human-readable agent label.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_unregister`
-
-Remove an idle agent identity from this DevCDP session; active agents and held leases cannot be removed.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Agent identity to remove.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_acquire_lease`
-
-Acquire the exclusive action lease required before a non-default agent drives, navigates, debugs, or changes the attached page.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Agent identity acquiring the lease.
-  - `label` · *string* · default `""` — Optional human-readable label.
-  - `ttl_ms` · *number* · default `30000` — Lease lifetime; it is bounded to 1 second through 10 minutes.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_release_lease`
-
-Release an agent's exclusive session action lease so the next queued mutating agent can proceed.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Agent identity releasing the lease.
-  - `lease_id` · *string* — Lease token returned by session_agent_acquire_lease.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_status`
-
-Show registered agents, active readers, the exclusive writer, action lease ownership, queued calls, and running calls in this DevCDP session.
-
-*No arguments.*
-
-*Read-only; works without an attached tab.*
-
-### `session_agent_cancel`
-
-Cancel an agent's queued call before it touches Chrome; a running CDP call is reported but is not forcefully interrupted by this safe coordinator operation.
-
-Arguments:
-
-  - `request_id` · *string* · **required** — Request identifier supplied on the call to cancel.
-  - `agent_id` · *string* · **required** — Agent identity that owns the request.
-
-*Changes only DevCDP state; works without an attached tab.*
-
 ## Multi-agent coordination
 
 Register parallel workers by identity. Read-only calls may overlap; page and session mutations are serialized, and non-default agents must hold the action lease.
-
-### `session_agent_register`
-
-Register an agent identity in this DevCDP session so concurrent callers can be attributed, queued, and audited safely.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Stable identity for the agent, unique within this DevCDP session.
-  - `label` · *string* · default `""` — Human-readable agent label.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_unregister`
-
-Remove an idle agent identity from this DevCDP session; active agents and held leases cannot be removed.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Agent identity to remove.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_acquire_lease`
-
-Acquire the exclusive action lease required before a non-default agent drives, navigates, debugs, or changes the attached page.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Agent identity acquiring the lease.
-  - `label` · *string* · default `""` — Optional human-readable label.
-  - `ttl_ms` · *number* · default `30000` — Lease lifetime; it is bounded to 1 second through 10 minutes.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_release_lease`
-
-Release an agent's exclusive session action lease so the next queued mutating agent can proceed.
-
-Arguments:
-
-  - `agent_id` · *string* · **required** — Agent identity releasing the lease.
-  - `lease_id` · *string* — Lease token returned by session_agent_acquire_lease.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-### `session_agent_status`
-
-Show registered agents, active readers, the exclusive writer, action lease ownership, queued calls, and running calls in this DevCDP session.
-
-*No arguments.*
-
-*Read-only; works without an attached tab.*
-
-### `session_agent_cancel`
-
-Cancel an agent's queued call before it touches Chrome; a running CDP call is reported but is not forcefully interrupted by this safe coordinator operation.
-
-Arguments:
-
-  - `request_id` · *string* · **required** — Request identifier supplied on the call to cancel.
-  - `agent_id` · *string* · **required** — Agent identity that owns the request.
-
-*Changes only DevCDP state; works without an attached tab.*
 
 ## Learned memory
 
@@ -1118,30 +1022,6 @@ Arguments:
   - `shared` · *boolean* · default `false` — Write to the shared team store instead of local, if one is configured.
 
 *Changes only DevCDP state; works without an attached tab.*
-
-### `memory_import_legacy`
-
-One-off import of a v4 Markdown memory file into the current store, skipping the malformed entries v4's missing validation produced. Run once after upgrading, then delete the old file.
-
-Arguments:
-
-  - `path` · *string* · **required** — Full path to the old memorymanagement.md.
-
-*Changes only DevCDP state; works without an attached tab.*
-
-## Other
-
-### `session_identify`
-
-Set the conversation identity in the DevCDP activity panel immediately — no plan or steps required. Call this right after devtools_connect so the user can see who is driving their browser. Use session_start later when you have a full investigation plan.
-
-Arguments:
-
-  - `session_name` · *string* · **required** — Your conversation or session title, e.g. 'Forked Mru build'. Shown as the client name in the panel.
-  - `session_topic` · *string* — One sentence describing what you are doing, e.g. 'Create a new item in maximised view'.
-  - `goal` · *string* — What you aim to accomplish.
-
-*Changes only DevCDP state.*
 
 ---
 

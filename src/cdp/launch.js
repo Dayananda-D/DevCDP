@@ -188,14 +188,20 @@ async function waitForPort(host, port, timeoutMs = 15000) {
  * Launch an isolated Chrome. Detached so it outlives this MCP process — the user
  * keeps their browser if the agent goes away.
  */
-export async function launchChrome({ port, cfg, url = "about:blank", host = "localhost" }) {
+export async function launchChrome({ port, cfg, url = "about:blank", host = "localhost", freshProfile = false }) {
   const exe = findChrome(cfg.chromePath);
 
   // chromeProfile: "isolated" (own directory per port), "default" (your everyday
-  // Chrome profile), or an explicit path.
+  // Chrome profile), or an explicit path. "Isolated" means isolated from the user's
+  // Chrome — the directory is stable per port, so localStorage, service workers and
+  // caches SURVIVE across sessions and environments. freshProfile gives a directory
+  // nothing has ever touched, for when that carried-over state is the problem.
   const mode = cfg.chromeProfile || "isolated";
   let profile = null;
-  if (mode === "isolated") {
+  if (freshProfile) {
+    profile = path.join(cfg.chromeProfileBase || path.join(os.tmpdir(), "devcdp-chrome"),
+      `fresh-${port}-${Date.now().toString(36)}`);
+  } else if (mode === "isolated") {
     profile = path.join(cfg.chromeProfileBase || path.join(os.tmpdir(), "devcdp-chrome"), `port-${port}`);
   } else if (mode !== "default") {
     profile = path.resolve(mode);
@@ -220,6 +226,13 @@ export async function launchChrome({ port, cfg, url = "about:blank", host = "loc
     // when it looked like it should work.
     "--disable-backgrounding-occluded-windows",
     "--disable-features=CalculateNativeWinOcclusion",
+    // The occlusion flags stop input dying when the window is covered; these two stop
+    // everything else dying when it is covered or minimised. Chrome throttles a
+    // backgrounded renderer's timers and can suspend it outright, at which point every
+    // CDP call hangs at 0% CPU with no timeout message — debugger_pause never pauses,
+    // and the session ends in PAGE_UNRESPONSIVE until the window is raised.
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
     // A debug browser must start empty.
     //
     // The isolated profile persists per port, so if the browser was killed rather than
@@ -267,7 +280,17 @@ export async function launchChrome({ port, cfg, url = "about:blank", host = "loc
   const extension = requested ? await verifyExtension(host, port, { extensionDir: cfg.extensionDir }) : { loaded: false };
 
   return {
-    port, profile: profile || "(your default Chrome profile)", profileMode: mode,
+    port, profile: profile || "(your default Chrome profile)",
+    profileMode: freshProfile ? "fresh" : mode,
+    // "Isolated" was read as "fresh" in the field, and a reconnect to a new
+    // environment quietly called the previous environment's API out of carried-over
+    // localStorage. Say what the directory actually is.
+    profilePersistent: !freshProfile,
+    ...(mode === "isolated" && !freshProfile ? {
+      profileNote: "This profile is persistent per port: localStorage, service workers and caches survive across "
+                 + "sessions and environments. Pass fresh_profile:true to devtools_connect for one with none of that, "
+                 + "or page_reload(clear_state:true) to reset the current origin.",
+    } : {}),
     executable: exe, pid: child.pid,
     extensionLoaded: extension.loaded,
     ...(requested && !extension.loaded
