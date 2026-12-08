@@ -1223,7 +1223,7 @@ S.setSessionPanel = function (data) {
       S._idleTimer = setTimeout(function () {
         guard("idleTimer", function () {
           var el = part("activity-status");
-          if (el && S.panelState.status === "working") {
+          if (el && S.panelState && S.panelState.status === "working") {
             el.textContent = "Idle"; el.className = "activity-status done";
           }
         });

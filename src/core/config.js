@@ -54,6 +54,12 @@ const DEFAULTS = {
     ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "DevCDP", "chrome-profiles")
     : path.join(os.homedir(), ".devcdp", "chrome-profiles"),
   portRange: [9222, 9242],
+  // Prefer browsers that are already open. With this on (the default), a connect whose
+  // default port is dead scans portRange for a running debug browser and attaches to it,
+  // and browser:'new' first adopts an idle debug browser left behind by an earlier
+  // session instead of launching yet another Chrome. Set false to always fail fast on a
+  // dead port and always launch on browser:'new'.
+  reuseExistingBrowser: true,
   disableWebSecurity: false,        // SEC-1 — off by default now
   // "isolated" (default) gives each launched browser its own profile directory.
   // "default" uses your everyday Chrome profile — convenient because you are

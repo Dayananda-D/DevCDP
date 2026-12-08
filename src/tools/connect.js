@@ -3,7 +3,7 @@
 import { defineTool, listTools } from "../core/tools.js";
 import { listPageTargets, probeVisibility, browserVersion } from "../cdp/targets.js";
 import { liveClaims, liveBrowsers, portsInUse } from "../cdp/registry.js";
-import { launchChrome, findFreePort, findExtensionCapableChrome } from "../cdp/launch.js";
+import { launchChrome, findFreePort, findRunningBrowsers, portOpen, findExtensionCapableChrome } from "../cdp/launch.js";
 import { CODES, fail } from "../core/errors.js";
 
 /**
@@ -34,13 +34,16 @@ defineTool({
   args: {
     host:   { type: "string",  description: "Chrome host.", default: "localhost" },
     port:   { type: "number",  description:
-      "Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222 — "
-      + "on a machine running several debug Chromes, pass it explicitly." },
+      "Chrome remote-debugging port. Omitted, it reuses this session's last port, else the port setting (9222) — "
+      + "and if that is dead it attaches to any debug browser already running in portRange rather than failing "
+      + "(reuseExistingBrowser setting). On a machine running several debug Chromes, pass it explicitly." },
     target: { type: "string",  description:
       "'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring.",
       default: "visible" },
     browser: { type: "string", description:
-      "'new' launches a separate isolated Chrome on the next free port — a browser no other session has touched.",
+      "'new' gives this session a browser of its own: an idle debug browser left by an earlier session is adopted "
+      + "when one is running (reuseExistingBrowser setting, on by default), otherwise a separate isolated Chrome is "
+      + "launched on the next free port. Pass fresh_profile:true when it must be a pristine, newly launched browser.",
       enum: ["existing", "new"], default: "existing" },
     fresh_profile: { type: "boolean", description:
       "With browser:'new': use a brand-new empty profile instead of the persistent per-port one — no carried-over "
@@ -63,9 +66,9 @@ defineTool({
     const host = args.host;
     // No silent 9222: an omitted port reuses this session's last one, and the reply
     // below always says which browser was actually attached.
-    let port = args.port ?? ctx.conn.port ?? 9222;
+    let port = args.port ?? ctx.conn.port ?? ctx.cfg.port ?? 9222;
     const portDefaulted = args.port == null && args.browser !== "new";
-    let launched = null;
+    let launched = null, adopted = null, reusedFrom = null;
 
     // A second connect displaces whatever this session already holds. That is how one
     // agent silently voids another's work when several share this MCP session.
@@ -74,16 +77,53 @@ defineTool({
       : null;
 
     if (args.browser === "new") {
-      port = await findFreePort(host, ctx.cfg.portRange, portsInUse());
-      launched = await launchChrome({ port, cfg: ctx.cfg, freshProfile: args.fresh_profile });
-      // Recorded so sessions_list can attribute it and so no other session picks this
-      // port while Chrome is still starting. Released, never closed, when we exit.
-      ctx.registry.registerBrowser(port, {
-        pid: launched.pid, executable: launched.executable, profile: launched.profile,
-      });
+      // "A browser of this session's own" does not have to mean "a new process". A
+      // debug browser left behind by an ended session is already running, costs
+      // nothing to adopt, and was the reason machines accumulated one Chrome per
+      // conversation. fresh_profile is an explicit ask for a pristine browser, so it
+      // always launches; reuseExistingBrowser:false restores always-launch.
+      if (ctx.cfg.reuseExistingBrowser && !args.fresh_profile) {
+        const inUse = portsInUse();     // live sessions' claims and launches — not ours to take
+        for (const p of await findRunningBrowsers(host, ctx.cfg.portRange)) {
+          if (inUse.has(p)) continue;
+          const reachable = await listPageTargets(host, p).then(() => true, () => false);
+          if (reachable) { adopted = p; break; }
+        }
+      }
+      if (adopted != null) {
+        port = adopted;
+        ctx.registry.registerBrowser(port, { adopted: true });
+      } else {
+        port = await findFreePort(host, ctx.cfg.portRange, portsInUse());
+        launched = await launchChrome({ port, cfg: ctx.cfg, freshProfile: args.fresh_profile });
+        // Recorded so sessions_list can attribute it and so no other session picks this
+        // port while Chrome is still starting. Released, never closed, when we exit.
+        ctx.registry.registerBrowser(port, {
+          pid: launched.pid, executable: launched.executable, profile: launched.profile,
+        });
+      }
     } else if (args.fresh_profile) {
       fail(CODES.BAD_ARGS, "fresh_profile only applies with browser:'new'.",
         "An existing browser already has its profile; pass browser:'new' to launch one on a fresh profile.");
+    } else if (portDefaulted && ctx.cfg.reuseExistingBrowser && !(await portOpen(host, port))) {
+      // The defaulted port is dead, but another debug browser may well be running —
+      // the restart-heavy workflow this serves: the editor reloads, the old Chrome
+      // stays open, and failing with CHROME_UNREACHABLE while it sits there is what
+      // made every reconnect launch yet another browser. An explicitly passed port is
+      // never second-guessed.
+      const claims = liveClaims();
+      let withFreeTab = null, anyReachable = null;
+      for (const p of await findRunningBrowsers(host, ctx.cfg.portRange)) {
+        const tabs = await listPageTargets(host, p).catch(() => null);
+        if (!tabs || !tabs.length) continue;
+        anyReachable ??= p;
+        const claimed = new Set(claims.filter(cl => cl.port === p).map(cl => cl.targetId));
+        if (tabs.some(t => !claimed.has(t.id))) { withFreeTab = p; break; }
+      }
+      const chosen = withFreeTab ?? anyReachable;
+      if (chosen != null) { reusedFrom = port; port = chosen; }
+      // Nothing running anywhere: fall through, and attach() reports CHROME_UNREACHABLE
+      // with its usual hints (browser:'new', debug-chrome.bat).
     }
 
     const info = await ctx.conn.attach({
@@ -142,6 +182,23 @@ defineTool({
         },
       } : {}),
       ...(launched || escalated ? { launchedBrowser: launched || ctx.conn.launchedBrowser } : {}),
+      ...(adopted != null ? {
+        adoptedBrowser: {
+          port: adopted,
+          note: "An idle debug browser left by an earlier session was adopted instead of launching a new one "
+              + "(reuseExistingBrowser). Pass fresh_profile:true for a pristine browser, or set "
+              + "reuseExistingBrowser:false in settings to always launch.",
+        },
+      } : {}),
+      ...(reusedFrom != null ? {
+        reusedBrowser: {
+          port: ctx.conn.port || port,
+          insteadOf: reusedFrom,
+          note: `Port ${reusedFrom} was not reachable, so the already-running debug browser on port `
+              + `${ctx.conn.port || port} was attached instead (reuseExistingBrowser). Pass port: explicitly to pin `
+              + "one, or set reuseExistingBrowser:false in settings to fail fast instead.",
+        },
+      } : {}),
       ...(escalated ? { note: `Every tab on port ${port} was claimed, so this session launched its own browser on `
                             + `port ${ctx.conn.port}.` } : {}),
       next: (args.session_name && args.goal)
