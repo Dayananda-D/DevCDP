@@ -8,6 +8,20 @@
   },
   "websiteUrl": "https://github.com/Dayananda-D/DevCDP#readme",
   "version": "5.1.0",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/Dayananda-D/DevCDP/main/assets/icon-light.png",
+      "sizes": ["200x200"],
+      "mimeType": "image/png",
+      "theme": "light"
+    },
+    {
+      "src": "https://raw.githubusercontent.com/Dayananda-D/DevCDP/main/assets/icon-dark.png",
+      "sizes": ["200x200"],
+      "mimeType": "image/png",
+      "theme": "dark"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",

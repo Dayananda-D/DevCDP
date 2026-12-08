@@ -1,4 +1,9 @@
-# DevCDP
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Dayananda-D/DevCDP/main/assets/lockup-dark.png">
+    <img src="https://raw.githubusercontent.com/Dayananda-D/DevCDP/main/assets/lockup-light.png" alt="DevCDP" width="480">
+  </picture>
+</p>
 
 Real Chrome DevTools access for an AI assistant, over MCP. Your assistant reads the
 console, watches the network, queries the DOM, resolves source maps, sets

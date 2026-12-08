@@ -63,6 +63,7 @@ npm-debug.log*
 !docs/**/*.png
 !docs/**/*.gif
 !extension/icons/*.png
+!assets/*.png
 
 # ─── Secrets ─────────────────────────────────────────────────────────────────
 .env
