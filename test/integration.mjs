@@ -15,7 +15,7 @@ import { createContext } from "../src/core/context.js";
 import { Connection }    from "../src/cdp/connection.js";
 import { MemoryStore }   from "../src/store/memory.js";
 import { launchChrome, findFreePort, findExtensionCapableChrome, verifyExtension } from "../src/cdp/launch.js";
-import { liveClaims, releaseClaimFile, reapClosedTabs } from "../src/cdp/registry.js";
+import { liveClaims, releaseClaimFile, reapClosedTabs, portsInUse } from "../src/cdp/registry.js";
 import { getTool, resolveArgs, shape, capResponse } from "../src/core/tools.js";
 import { annotateResponse } from "../src/server.js";
 
@@ -1567,6 +1567,44 @@ try {
     } finally {
       bare.registry.releaseAll();
       fs.rmSync(plansDir, { recursive: true, force: true });
+    }
+  });
+
+  await check("an already-running browser is reused instead of failing or launching anew (REUSE-1)", async () => {
+    // A browser "left behind by an earlier session": running, unregistered, unclaimed.
+    const strayPort = await findFreePort("localhost", [9300, 9340], portsInUse());
+    const stray = await launchChrome({ port: strayPort, cfg: ctx.cfg });
+    try {
+      // 1. Dead default port, reuse on: the connect must fall over to the stray.
+      const bare = createContext({ memoryDir, badge: false, port: 65009, portRange: [strayPort, strayPort] });
+      bare.conn = new Connection(bare);
+      try {
+        const res = await call(bare, "devtools_connect", {});
+        assert.equal(res.reusedBrowser?.port, strayPort, "must attach to the running browser");
+        assert.equal(res.reusedBrowser?.insteadOf, 65009, "and say which dead port it stood in for");
+        assert.equal(res.attachedBrowser.port, strayPort);
+        await call(bare, "devtools_disconnect", {});
+      } finally { bare.registry.releaseAll(); }
+
+      // 2. browser:'new' adopts the idle browser rather than launching another Chrome.
+      const bare2 = createContext({ memoryDir, badge: false, portRange: [strayPort, strayPort] });
+      bare2.conn = new Connection(bare2);
+      try {
+        const res2 = await call(bare2, "devtools_connect", { browser: "new" });
+        assert.equal(res2.adoptedBrowser?.port, strayPort, "must adopt, not launch");
+        assert.ok(!res2.launchedBrowser, "no new Chrome may be spawned while an idle one runs");
+        await call(bare2, "devtools_disconnect", {});
+      } finally { bare2.registry.releaseAll(); }
+
+      // 3. The switch: reuseExistingBrowser:false restores fail-fast on a dead port.
+      const bare3 = createContext({ memoryDir, badge: false, port: 65009, portRange: [strayPort, strayPort], reuseExistingBrowser: false });
+      bare3.conn = new Connection(bare3);
+      try {
+        await assert.rejects(() => call(bare3, "devtools_connect", {}),
+          e => /CHROME_UNREACHABLE/.test(e.code || "") || /not reachable/i.test(e.message));
+      } finally { bare3.registry.releaseAll(); }
+    } finally {
+      try { process.kill(stray.pid); } catch (_) {}
     }
   });
 

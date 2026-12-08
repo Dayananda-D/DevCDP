@@ -152,7 +152,7 @@ export function findChrome(explicit) {
 }
 
 /** Is anything listening on this port? */
-function portOpen(host, port, timeout = 350) {
+export function portOpen(host, port, timeout = 350) {
   return new Promise(resolve => {
     const sock = new net.Socket();
     const done = result => { sock.destroy(); resolve(result); };
@@ -162,6 +162,18 @@ function portOpen(host, port, timeout = 350) {
     sock.once("error",   () => done(false));
     sock.connect(port, host);
   });
+}
+
+/**
+ * Every port in the range with something listening on it — candidates for reuse.
+ * Probed in parallel: the range is 21 ports and a serial scan at 350ms each would
+ * add seven seconds to every connect that needs it.
+ */
+export async function findRunningBrowsers(host, [from, to]) {
+  const ports = [];
+  for (let p = from; p <= to; p++) ports.push(p);
+  const open = await Promise.all(ports.map(p => portOpen(host, p)));
+  return ports.filter((_, i) => open[i]);
 }
 
 /** First port in range that is neither listening nor claimed by another session. */

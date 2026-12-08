@@ -68,9 +68,9 @@ Attach to a Chrome tab over the DevTools Protocol and start observing it (consol
 Arguments:
 
   - `host` · *string* · default `"localhost"` — Chrome host.
-  - `port` · *number* — Chrome remote-debugging port. Omitted, it reuses this session's last port, else 9222 — on a machine running several debug Chromes, pass it explicitly.
+  - `port` · *number* — Chrome remote-debugging port. Omitted, it reuses this session's last port, else the port setting (9222) — and if that is dead it attaches to any debug browser already running in portRange rather than failing (reuseExistingBrowser setting). On a machine running several debug Chromes, pass it explicitly.
   - `target` · *string* · default `"visible"` — 'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring.
-  - `browser` · *string* · default `"existing"` · one of `existing`, `new` — 'new' launches a separate isolated Chrome on the next free port — a browser no other session has touched.
+  - `browser` · *string* · default `"existing"` · one of `existing`, `new` — 'new' gives this session a browser of its own: an idle debug browser left by an earlier session is adopted when one is running (reuseExistingBrowser setting, on by default), otherwise a separate isolated Chrome is launched on the next free port. Pass fresh_profile:true when it must be a pristine, newly launched browser.
   - `fresh_profile` · *boolean* · default `false` — With browser:'new': use a brand-new empty profile instead of the persistent per-port one — no carried-over localStorage, service workers or caches from previous runs.
   - `allow_new_tab` · *boolean* · default `true` — If every tab is already claimed by another session, open a new one instead of failing.
   - `window` · *string* · default `"current"` · one of `current`, `new` — 'new' gives this session its own browser window — the fallback when Chrome tab groups are unavailable.

@@ -15,7 +15,7 @@ import { settingsCandidates } from "../core/config.js";
 
 /** Grouped so the output reads like documentation rather than a flat dump. */
 const GROUPS = {
-  connection: ["host", "port", "portRange", "connectTimeoutMs"],
+  connection: ["host", "port", "portRange", "reuseExistingBrowser", "connectTimeoutMs"],
   browser: ["chromeProfile", "chromePath", "chromeProfileBase", "chromeFlags", "disableWebSecurity"],
   indicator: ["badge", "badgeCorner", "edgePulse", "badgeAutoCollapse", "badgeIdleMs", "showCursor", "highlightInspected"],
   toasts: ["toasts", "toastCorner", "toastMs", "toastOpacity", "toastMaxVisible"],
