@@ -17,6 +17,13 @@
 import { defineTool } from "../core/tools.js";
 import { CODES, fail } from "../core/errors.js";
 
+const stepSummary = steps => ({
+  total: steps.length,
+  done:    steps.filter(x => x.status === "done").length,
+  blocked: steps.filter(x => x.status === "blocked").length,
+  pending: steps.filter(x => x.status === "pending").length,
+});
+
 const STATUS_KIND = {
   error: "err", waiting: "ask", done: null, found: null,
   breakpoint: "busy", debug: "busy", navigate: "busy", click: "busy",
@@ -61,16 +68,11 @@ defineTool({
   },
   async handler(args, ctx) {
     if (!String(args.session_name || "").trim()) fail(CODES.BAD_ARGS, "session_name was empty.", "Provide your conversation title.");
-    // Treat session_identify as starting a fresh context: clear any stale plan and
-    // expectation from a previous task so the panel doesn't show outdated information.
-    ctx.session.active = true;
-    ctx.session.sessionName = args.session_name.trim();
-    ctx.session.topic       = args.session_topic || null;
-    ctx.session.goal        = args.goal || null;
-    ctx.session.expectation = null;
-    ctx.session.steps       = [];
-    ctx.session.currentStepIdx = -1;
-    ctx.session.pendingAsk  = null;
+    Object.assign(ctx.session, {
+      active: true, sessionName: args.session_name.trim(),
+      topic: args.session_topic || null, goal: args.goal || null,
+      expectation: null, steps: [], currentStepIdx: -1, pendingAsk: null,
+    });
     ctx.recordActivity("session_identify", { name: args.session_name, topic: args.session_topic });
     await ctx.conn.setBadge(`${args.session_name}`.slice(0, 90), null);
     return { identified: true, session_name: ctx.session.sessionName };
@@ -81,9 +83,9 @@ defineTool({
   name: "session_start",
   destructive: false,
   description:
-    "Start the structured DevCDP side-panel session. Always provide the predefined Goal and Expectation fields, then "
-    + "provide the model's variable ordered Plan as steps. Include the AI client's conversation/session name and ID "
-    + "when available, such as 'Forked Mru build' and 'Made2Manage-E6'.",
+    "Start the structured DevCDP side-panel session. Provide the predefined Goal and Expectation fields, then "
+    + "provide the model's variable ordered Plan as steps. Pass session_name (your conversation title) if you "
+    + "did not already pass it to devtools_connect.",
   args: {
     goal:  { type: "string", description: "What you are trying to find out or prove.", required: true },
     expectation: { type: "string", description: "Predefined Expectation field: what you expect the investigation to establish or observe.", required: true },
@@ -92,8 +94,6 @@ defineTool({
                       properties: { id: { type: "string" }, description: { type: "string" },
                       actor: { type: "string", enum: ["agent", "user", "either"] } } } },
     topic: { type: "string", description: "Short human-readable topic shown in the DevCDP side panel." },
-    client_name: { type: "string", description: "Optional AI/MCP client name shown in the side panel." },
-    client_id: { type: "string", description: "Optional AI/MCP client or session identifier shown in the side panel." },
     session_name: { type: "string", description: "AI client's conversation/session name, for example 'Forked Mru build'." },
     session_id: { type: "string", description: "AI client's conversation/session ID, for example 'Made2Manage-E6'." },
     session_topic: { type: "string", description: "AI client's human-readable topic or task description." },
@@ -105,19 +105,14 @@ defineTool({
     const bad = args.steps.filter(s => !s?.id || !s?.description);
     if (bad.length) fail(CODES.BAD_ARGS, `${bad.length} step(s) are missing id or description.`, "Every step needs both.");
 
-    ctx.session.active = true;
-    ctx.session.goal = args.goal;
-    ctx.session.expectation = args.expectation;
-    ctx.session.topic = args.topic || args.session_topic || null;
-    ctx.session.sessionName = args.session_name || null;
-    ctx.session.sessionId = args.session_id || null;
-    if (args.client_name) ctx.caller.name = args.client_name;
-    if (args.client_id) ctx.caller.id = args.client_id;
     if (args.session_topic || args.topic) ctx.caller.topic = args.session_topic || args.topic;
-    ctx.session.steps = args.steps.map(s => ({ ...s, actor: s.actor || "either", status: "pending", result: null }));
-    ctx.session.currentStepIdx = 0;
-    ctx.session.pendingAsk = null;
-    ctx.session.tools = [];
+    Object.assign(ctx.session, {
+      active: true, goal: args.goal, expectation: args.expectation,
+      topic: args.topic || args.session_topic || null,
+      sessionName: args.session_name || null, sessionId: args.session_id || null,
+      steps: args.steps.map(s => ({ ...s, actor: s.actor || "either", status: "pending", result: null })),
+      currentStepIdx: 0, pendingAsk: null, tools: [],
+    });
     ctx.recordActivity("session_start", { goal: args.goal, stepCount: args.steps.length });
     ctx.conn.setBadge(`session: ${args.goal}`.slice(0, 90), null);
 
@@ -363,12 +358,7 @@ defineTool({
       currentStepIndex: s.currentStepIdx,
       currentStep: s.steps[s.currentStepIdx] || null,
       steps: s.steps,
-      summary: {
-        total: s.steps.length,
-        done: s.steps.filter(x => x.status === "done").length,
-        blocked: s.steps.filter(x => x.status === "blocked").length,
-        pending: s.steps.filter(x => x.status === "pending").length,
-      },
+      summary: stepSummary(s.steps),
       pendingUserAction: s.pendingAsk
         ? { instruction: s.pendingAsk.instruction, waitFor: s.pendingAsk.waitFor, askedAt: s.pendingAsk.askedAt }
         : null,
@@ -391,14 +381,7 @@ defineTool({
   needsClient: false,
   async handler(_args, ctx) {
     const s = ctx.session;
-    const summary = {
-      goal: s.goal,
-      total: s.steps.length,
-      done: s.steps.filter(x => x.status === "done").length,
-      blocked: s.steps.filter(x => x.status === "blocked").length,
-      pending: s.steps.filter(x => x.status === "pending").length,
-      steps: s.steps.map(x => ({ id: x.id, status: x.status, result: x.result })),
-    };
+    const summary = { goal: s.goal, ...stepSummary(s.steps), steps: s.steps.map(x => ({ id: x.id, status: x.status, result: x.result })) };
     s.active = false;
     s.pendingAsk = null;
     ctx.conn.clearAskInPage();

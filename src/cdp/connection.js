@@ -628,6 +628,9 @@ export class Connection {
         // message with no completion leaves the user unsure whether it finished or
         // stalled, which is the state this overlay exists to remove.
         .then(() => this.setBadge(`loaded ${shortUrl(this.targetUrl)}`, null))
+        // Push session panel AFTER the badge call, which mounts the shadow DOM overlay.
+        // If called before, the agent may not be ready yet and the push fails silently.
+        .then(() => this.setSessionPanel(this.ctx.sessionPanel?.()))
         .catch(() => {});
     });
 
@@ -714,7 +717,6 @@ export class Connection {
       c.Page.enable(),
       c.Network.enable({ maxPostDataSize: this.ctx.cfg.maxPostDataBytes }),
       c.DOM.enable(),
-      c.CSS.enable(),
       c.Debugger.enable(),      // replays scriptParsed — listener is already up
     ]);
     await c.Runtime.addBinding({ name: BINDING }).catch(() => {});
@@ -988,8 +990,6 @@ export class Connection {
       // No question, but the tab should still say who is driving it.
       await this.setBadge("you have control — DevCDP is watching", "ask");
     }
-    // Restore the session panel (client name, topic, goal) so the correct name shows after navigation (UI-10).
-    await this.setSessionPanel(this.ctx.sessionPanel?.()).catch(() => {});
     return restored;
   }
 
