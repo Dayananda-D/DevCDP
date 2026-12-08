@@ -14,7 +14,7 @@ import { startFixture, LINES, ORIGINAL_PATH, SHARED_TERM, MODULE_COUNT, VENDOR_P
 import { createContext } from "../src/core/context.js";
 import { Connection }    from "../src/cdp/connection.js";
 import { MemoryStore }   from "../src/store/memory.js";
-import { launchChrome, findFreePort, findExtensionCapableChrome, verifyExtension } from "../src/cdp/launch.js";
+import { launchChrome, findFreePort, findExtensionCapableChrome, verifyExtension, snapshotProfile } from "../src/cdp/launch.js";
 import { liveClaims, releaseClaimFile, reapClosedTabs, portsInUse } from "../src/cdp/registry.js";
 import { getTool, resolveArgs, shape, capResponse } from "../src/core/tools.js";
 import { annotateResponse } from "../src/server.js";
@@ -1569,6 +1569,36 @@ try {
     } finally {
       bare.registry.releaseAll();
       fs.rmSync(plansDir, { recursive: true, force: true });
+    }
+  });
+
+  await check("profile cloning copies identity, skips dead weight, and survives locked files (CLONE-1)", async () => {
+    const src = fs.mkdtempSync(path.join(os.tmpdir(), "devcdp-clone-src-"));
+    const dst = path.join(os.tmpdir(), `devcdp-clone-dst-${process.pid}`);
+    try {
+      fs.writeFileSync(path.join(src, "Local State"), "{\"os_crypt\":{}}");
+      fs.mkdirSync(path.join(src, "Default", "Local Storage"), { recursive: true });
+      fs.writeFileSync(path.join(src, "Default", "Cookies"), "cookie-db");
+      fs.writeFileSync(path.join(src, "Default", "Local Storage", "data.ldb"), "ls");
+      fs.mkdirSync(path.join(src, "Default", "Cache"), { recursive: true });
+      fs.writeFileSync(path.join(src, "Default", "Cache", "blob"), "x".repeat(4096));
+      fs.writeFileSync(path.join(src, "SingletonLock"), "pid-of-running-browser");
+
+      const res = snapshotProfile(src, dst);
+      assert.ok(fs.existsSync(path.join(dst, "Local State")), "Local State must travel — it holds the crypt key");
+      assert.ok(fs.existsSync(path.join(dst, "Default", "Cookies")), "logins must travel");
+      assert.ok(fs.existsSync(path.join(dst, "Default", "Local Storage", "data.ldb")), "nested state must travel");
+      assert.ok(!fs.existsSync(path.join(dst, "Default", "Cache")), "caches are dead weight and must not");
+      assert.ok(!fs.existsSync(path.join(dst, "SingletonLock")), "the running browser's lock must never travel");
+      assert.equal(res.copied, 3);
+      assert.ok(res.skipped >= 2, "skips must be counted, not hidden");
+
+      // A vanished source is a skip, not a crash — the hallmark of copying a live dir.
+      const partial = snapshotProfile(path.join(src, "no-such-dir"), dst);
+      assert.equal(partial.copied, 0);
+    } finally {
+      fs.rmSync(src, { recursive: true, force: true });
+      fs.rmSync(dst, { recursive: true, force: true });
     }
   });
 

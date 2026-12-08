@@ -173,9 +173,11 @@ commas are tolerated.
 | `showCursor` · `highlightInspected` | `true` · `true` | show where interaction happens, and what was inspected |
 | `ownerTimeoutMs` | `45000` | how long an indicator stays up without hearing from its session, before removing itself |
 | `followNewTabs` | `true` | mark and hold tabs the app opens for itself, so a popup is never an unmarked blind spot |
-| `chromeProfile` | `"isolated"` | or `"default"` to reuse your signed-in Chrome, or a path |
+| `chromeProfile` | `"isolated"` | `"clone"` debugs on a copy of your signed-in profile (logins carry over, nothing flows back), or a path. `"default"` uses the profile itself, which Chrome 136+ refuses |
+| `preferredBrowser` | `"auto"` | follow the OS default browser — Edge or Chrome — or pin `"chrome"` / `"edge"` |
 | `disableWebSecurity` | `false` | leave off: it hides the CORS bugs you would be debugging |
-| `chromeFlags` | `[]` | extra Chrome flags |
+| `chromeFlags` | `[]` | extra Chrome flags, also baked into the generated launcher |
+| `reuseExistingBrowser` | `true` | attach to a running debug browser instead of failing or launching another |
 | `evalTimeoutMs` · `toolTimeoutMs` | `8000` · `30000` | liveness ceilings |
 | `autoResumeDefault` · `maxPauseMs` | `true` · `30000` | autonomous pause control |
 | `captureInputValues` | `false` | always-on capture of typed values |

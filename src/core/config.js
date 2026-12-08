@@ -62,9 +62,11 @@ const DEFAULTS = {
   reuseExistingBrowser: true,
   disableWebSecurity: false,        // SEC-1 — off by default now
   // "isolated" (default) gives each launched browser its own profile directory.
-  // "default" uses your everyday Chrome profile — convenient because you are
-  // already signed in, but Chrome 136+ refuses remote debugging on the default
-  // profile, so this may simply fail; DevCDP says so rather than hanging.
+  // "clone" copies your everyday profile (minus caches; files the running browser
+  // has locked are skipped) and debugs on the copy — you arrive signed in, and
+  // nothing done in the debug browser flows back. fresh_profile:true re-snapshots.
+  // "default" uses your everyday profile itself — Chrome 136+ refuses remote
+  // debugging on it, so this usually fails; "clone" is the working replacement.
   // Any other value is treated as a profile directory path.
   chromeProfile: "isolated",
   chromePath: null,                 // explicit chrome.exe or msedge.exe, else auto-detected
