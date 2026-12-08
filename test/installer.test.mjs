@@ -13,7 +13,7 @@ import assert from "assert";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { pathToFileURL } from "url";
+import { pathToFileURL, fileURLToPath } from "url";
 
 import {
   TARGETS, detected, readConfig, writeAtomic, configureTarget,
@@ -34,7 +34,10 @@ const check = async (name, fn) => {
 };
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "devcdp-installer-test-"));
-const INSTALL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\//, "")), "..");
+// fileURLToPath, not URL.pathname: stripping the pathname's leading slash is a
+// Windows-only trick (/C:/… → C:/…) that turns a POSIX path relative and makes
+// path.resolve double it against the cwd.
+const INSTALL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 let seq = 0;
 /** A target pointing at a scratch file, so the real write path can be exercised. */
@@ -353,13 +356,21 @@ await check("the launcher and the server share one persistent Chrome profile", a
   assert.ok(!/[\\/]Temp[\\/]/i.test(base) && !/[\\/]tmp[\\/]/i.test(base),
     `the profile must not live in a temp directory that cleanup can purge: ${base}`);
 
-  const forPort = path.join(base, "port-9222");
   const inBat = /set "PROFILE=([^"]+)"/.exec(bat)?.[1] || "";
-  const expanded = inBat
-    .replace(/%LOCALAPPDATA%/i, process.env.LOCALAPPDATA || "")
-    .replace(/%PORT%/i, "9222");
-  assert.equal(path.resolve(expanded).toLowerCase(), path.resolve(forPort).toLowerCase(),
-    `launcher uses ${expanded}, server uses ${forPort} — a one-time extension install would only apply to one of them`);
+  if (process.platform === "win32") {
+    const forPort = path.join(base, "port-9222");
+    const expanded = inBat
+      .replace(/%LOCALAPPDATA%/i, process.env.LOCALAPPDATA || "")
+      .replace(/%PORT%/i, "9222");
+    assert.equal(path.resolve(expanded).toLowerCase(), path.resolve(forPort).toLowerCase(),
+      `launcher uses ${expanded}, server uses ${forPort} — a one-time extension install would only apply to one of them`);
+  } else {
+    // The .bat launcher only ever runs on Windows, where %LOCALAPPDATA%\DevCDP\
+    // chrome-profiles is exactly the server's default base. This platform's base is
+    // POSIX, so compare against the pinned Windows location instead.
+    assert.match(inBat, /^%LOCALAPPDATA%\\DevCDP\\chrome-profiles\\port-%PORT%$/i,
+      `launcher must pin the persistent Windows profile dir, got: ${inBat}`);
+  }
 });
 
 await check("the launcher tells Chrome not to sleep when its window is covered", () => {
