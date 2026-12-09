@@ -2,7 +2,7 @@
 
 **Generated from the tool registry — do not edit by hand.** Run `npm run docs` after changing a tool.
 
-76 tools. Every one is callable by name over MCP; the arguments below are exactly what the
+78 tools. Every one is callable by name over MCP; the arguments below are exactly what the
 server validates, with the defaults it applies.
 Every tool also accepts optional coordination metadata: `agent_id`, `request_id`, and `lease_id`; these are omitted from individual schemas to keep the tool surface compact.
 
@@ -284,7 +284,7 @@ Empty the network buffer so the next thing you read belongs only to the action y
 
 ## DOM
 
-If a selector finds nothing, the content is often in an iframe: `dom_list_frames` will show it and `frame:'all'` will search it. Dialog detection is structural, so it works regardless of UI framework.
+If a selector finds nothing, the content is often in an iframe: `dom_list_frames` will show it and `frame:'all'` will search it. Dialog detection is structural, so it works regardless of UI framework. Native alert/confirm/prompt dialogs are browser chrome no click can reach: decide the NEXT one's answer with `dialog_expect` before triggering it, and answer one already open with `dialog_handle`.
 
 ### `dom_query`
 
@@ -344,6 +344,29 @@ Arguments:
   - `frame` · *string* · default `"all"` — 'main' (default) or 'all' to include iframes.
 
 *Read-only.*
+
+### `dialog_expect`
+
+Decide NOW how the NEXT native browser dialog — alert(), confirm(), prompt(), or the 'Reload site?' unload warning — will be answered, before you trigger it. One-shot: it applies to the first dialog that opens, then expires. Without this, dialogPolicy decides (default: accept everything).
+
+Arguments:
+
+  - `response` · *string* · **required** · one of `accept`, `dismiss` — accept presses OK/Leave; dismiss presses Cancel/Stay.
+  - `prompt_text` · *string* — The answer to type if the dialog is a prompt() and response is accept.
+  - `ttl_ms` · *number* · default `15000` — How long the expectation stays armed before it expires unused.
+
+*Changes only DevCDP state; works without an attached tab.*
+
+### `dialog_handle`
+
+Answer the native browser dialog that is open right now — the one dialogPolicy 'manual' left on screen, or any dialog found still open. Native dialogs are browser chrome: no click, selector or key press can reach them, and the page's JS is frozen until they are answered.
+
+Arguments:
+
+  - `response` · *string* · **required** · one of `accept`, `dismiss` — accept presses OK/Leave; dismiss presses Cancel/Stay.
+  - `prompt_text` · *string* — The answer to type if the open dialog is a prompt() and response is accept.
+
+*Changes only DevCDP state; works without an attached tab.*
 
 ## Driving the page
 
@@ -862,12 +885,13 @@ Arguments:
 
 ### `session_ask_user`
 
-Ask the human to do something in the browser, and show the request in the on-page badge with a confirmation button. Returns immediately — poll session_poll_user_action for the outcome. Also relay the instruction in your reply, so it is visible whether or not they are looking at the browser window.
+Ask the human to do something in the browser, and show the request in the on-page badge with a confirmation button. The call is held open and resolves the moment they act, so you can respond immediately; past wait_ms it returns waiting:true and session_poll_user_action takes over. Also relay the instruction in your reply, so it is visible whether or not they are looking at the browser window.
 
 Arguments:
 
   - `instruction` · *string* · **required** — Exactly what the person should do, in one sentence.
   - `wait_for` · *string* · default `"confirmation"` · one of `confirmation`, `navigation`, `click`, `dialog`, `any_action` — What counts as done. 'confirmation' — the on-page button — is the only unambiguous one.
+  - `wait_ms` · *number* · default `60000` — How long to hold this call open for the user. It resolves the instant they act; 0 returns at once (then poll session_poll_user_action).
 
 *Changes only DevCDP state.*
 

@@ -381,6 +381,23 @@ await check("the launcher tells Chrome not to sleep when its window is covered",
   const bat = fs.readFileSync(writeLauncher(dir), "utf8");
   assert.match(bat, /--disable-backgrounding-occluded-windows/);
   assert.match(bat, /--disable-features=CalculateNativeWinOcclusion/);
+  assert.match(bat, /--disable-renderer-backgrounding/);
+  assert.match(bat, /--disable-background-timer-throttling/);
+});
+
+await check("the launcher suppresses browser-chrome bubbles no automation can click (FDBK-26)", () => {
+  // The save-password bubble, the translate bar and the password-leak popup are
+  // browser chrome: no CDP command, click or selector can reach them, so the only
+  // fix is for them never to appear. Chrome honours only the LAST --disable-features
+  // switch, so these must ride in the one merged list, never a second switch.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "devcdp-launcher-"));
+  const bat = fs.readFileSync(writeLauncher(dir), "utf8");
+  assert.match(bat, /--disable-save-password-bubble/);
+  const features = [...bat.matchAll(/--disable-features=(\S+)/g)];
+  assert.equal(features.length, 1, "exactly one --disable-features — Chrome keeps only the last one");
+  assert.match(features[0][1], /Translate/);
+  assert.match(features[0][1], /PasswordLeakDetection/);
+  assert.match(bat, /credentials_enable_service/, "the profile preference is the stable password-manager switch");
 });
 
 // ── assistant guidance ───────────────────────────────────────────────────────

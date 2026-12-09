@@ -138,8 +138,11 @@ export function createContext(overrides = {}) {
       clientId: s.sessionId || ctx.sessionId,
       topic: s.topic || ctx.caller.displayName || ctx.caller.name || null,
       goal: s.goal || null,
-      expectation: s.pendingAsk?.instruction || s.expectation || null,
-      status: s.pendingAsk ? "ask" : (steps.some(step => step.status === "blocked") ? "err"
+      // An ask the user has already answered is no longer their turn, even while the
+      // answer sits uncollected — painting "Your turn" after they pressed the button
+      // told them the button did nothing.
+      expectation: (s.pendingAsk && !s.pendingAsk.captured ? s.pendingAsk.instruction : null) || s.expectation || null,
+      status: (s.pendingAsk && !s.pendingAsk.captured) ? "ask" : (steps.some(step => step.status === "blocked") ? "err"
         : (!s.active && steps.length && done === steps.length ? "done" : "working")),
       steps,
       tools: (s.tools || []).map(name => ({ name, status: "used" })),

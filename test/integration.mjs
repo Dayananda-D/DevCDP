@@ -259,7 +259,7 @@ try {
       await clicksThrough("toasts", "a status toast");
 
       // Only the confirmation button may be interactive, and only while asking.
-      await call(ctx, "session_ask_user", { instruction: "Confirm when ready." });
+      await call(ctx, "session_ask_user", { instruction: "Confirm when ready.", wait_ms: 0 });
       await sleep(300);
       await clicksThrough("q", "the instruction text");
       hitsBeforeBtn = await hits();
@@ -337,7 +337,7 @@ try {
   });
 
   await check("a pending question is never hidden away", async () => {
-    await call(ctx, "session_ask_user", { instruction: "Do not hide this." });
+    await call(ctx, "session_ask_user", { instruction: "Do not hide this.", wait_ms: 0 });
     await call(ctx, "console_evaluate", { expression: `window.__devcdp.collapse()` });
     await sleep(200);
     const shown = (await call(ctx, "console_evaluate", {
@@ -628,7 +628,7 @@ try {
     assert.ok(parseFloat(driving.duration) >= 1.5,
       `the pulse must be a slow breath, not a flicker (${driving.duration})`);
 
-    await call(ctx, "session_ask_user", { instruction: "Your turn — click Save when ready." });
+    await call(ctx, "session_ask_user", { instruction: "Your turn — click Save when ready.", wait_ms: 0 });
     await sleep(300);
     const handover = await edge();
 
@@ -649,7 +649,7 @@ try {
   });
 
   await check("a pending question is not overwritten by status chatter (F2)", async () => {
-    await call(ctx, "session_ask_user", { instruction: "Please sign in, then confirm." });
+    await call(ctx, "session_ask_user", { instruction: "Please sign in, then confirm.", wait_ms: 0 });
     // Exactly the race that broke it: an internal status update right afterwards.
     await call(ctx, "notify_user", { action: "debug", detail: "resuming" });
     const probe = await call(ctx, "console_evaluate", {
@@ -887,6 +887,79 @@ try {
     assert.match(dlg.title, /Confirm removal/);
     assert.ok(dlg.buttons.includes("Remove"), `buttons not read: ${JSON.stringify(dlg.buttons)}`);
     assert.match(dlg.detectedBy, /standard|structural/);
+  });
+
+  // ── FDBK-26: native browser dialogs — the AI could not act on them ──────────
+  // alert/confirm/prompt and the "Reload site?" warning are browser chrome: no
+  // click or selector reaches them. They used to be auto-accepted silently, with
+  // no way to dismiss, answer a prompt, or leave one for the human.
+
+  await check("a confirm() is auto-accepted by default and recorded (FDBK-26)", async () => {
+    await call(ctx, "console_evaluate", { expression:
+      `window.__c1 = undefined; setTimeout(function(){ window.__c1 = confirm('Proceed?'); }, 30); 'ok'` });
+    await until(async () =>
+      (await call(ctx, "console_evaluate", { expression: "window.__c1 !== undefined" })).value === true,
+      { what: "the confirm to be auto-handled" });
+    const v = (await call(ctx, "console_evaluate", { expression: "window.__c1" })).value;
+    assert.equal(v, true, "default dialogPolicy 'accept' must press OK");
+  });
+
+  await check("dialog_expect lets the model dismiss the next confirm() (FDBK-26)", async () => {
+    await call(ctx, "dialog_expect", { response: "dismiss" });
+    await call(ctx, "console_evaluate", { expression:
+      `window.__c2 = undefined; setTimeout(function(){ window.__c2 = confirm('Delete everything?'); }, 30); 'ok'` });
+    await until(async () =>
+      (await call(ctx, "console_evaluate", { expression: "window.__c2 !== undefined" })).value === true,
+      { what: "the confirm to be dismissed" });
+    const v = (await call(ctx, "console_evaluate", { expression: "window.__c2" })).value;
+    assert.equal(v, false, "the one-shot expectation must press Cancel");
+  });
+
+  await check("dialog_expect answers a prompt() with the given text (FDBK-26)", async () => {
+    await call(ctx, "dialog_expect", { response: "accept", prompt_text: "forty-two" });
+    await call(ctx, "console_evaluate", { expression:
+      `window.__p1 = undefined; setTimeout(function(){ window.__p1 = prompt('Answer?'); }, 30); 'ok'` });
+    await until(async () =>
+      (await call(ctx, "console_evaluate", { expression: "window.__p1 !== undefined" })).value === true,
+      { what: "the prompt to be answered" });
+    const v = (await call(ctx, "console_evaluate", { expression: "window.__p1" })).value;
+    assert.equal(v, "forty-two", "the prompt must receive the expected text, not its default");
+  });
+
+  await check("dialogPolicy 'manual' leaves the dialog for a human, and dialog_handle answers it (FDBK-26)", async () => {
+    const oldPolicy = ctx.cfg.dialogPolicy;
+    ctx.cfg.dialogPolicy = "manual";
+    try {
+      await call(ctx, "console_evaluate", { expression:
+        `window.__m1 = 0; setTimeout(function(){ alert('Left for you'); window.__m1 = 1; }, 30); 'ok'` });
+      // Server-side state only from here: the page's JS is frozen by the open dialog.
+      await until(async () => !!ctx.conn.openDialog, { what: "the dialog to be left open" });
+
+      const seen = await call(ctx, "dialog_detect", {});
+      assert.equal(seen.count, 1);
+      assert.equal(seen.dialogs[0].kind, "native-browser-dialog");
+      assert.match(seen.dialogs[0].dismissWith, /dialog_handle/);
+
+      const res = await call(ctx, "dialog_handle", { response: "accept" });
+      assert.equal(res.handled, true);
+      assert.equal(res.dialogType, "alert");
+
+      await until(async () =>
+        (await call(ctx, "console_evaluate", { expression: "window.__m1" })).value === 1,
+        { what: "the page to run again" });
+    } finally {
+      ctx.cfg.dialogPolicy = oldPolicy;
+    }
+  });
+
+  await check("dialog_handle with nothing open says so instead of guessing (FDBK-26)", async () => {
+    await assert.rejects(
+      () => call(ctx, "dialog_handle", { response: "accept" }),
+      e => {
+        assert.equal(e.code, "NO_TARGET");
+        assert.match(e.hint, /dialog_expect/);
+        return true;
+      });
   });
 
   await check("dom_query reports real visibility and geometry", async () => {
@@ -2379,7 +2452,7 @@ try {
 
   await check("an answer to a question is not reported as interference (COLLAB-5)", async () => {
     ctx.session.interference = null;
-    await call(ctx, "session_ask_user", { instruction: "Press the button in the badge.", wait_for: "confirmation" });
+    await call(ctx, "session_ask_user", { instruction: "Press the button in the badge.", wait_for: "confirmation", wait_ms: 0 });
     await ctx.conn.client.Runtime.evaluate({
       expression: `document.getElementById('devcdp-badge-host').shadowRoot.getElementById('btn').click()` });
     await until(async () => (await call(ctx, "session_poll_user_action", {})).acted, { what: "the confirmation" });
@@ -2387,6 +2460,45 @@ try {
     const raw = await dispatch("dom_query", { selector: "button", limit: 1 });
     assert.equal(raw._userActed, undefined,
       "a requested action is the expected answer, not interference — reporting it as a warning would cry wolf");
+  });
+
+  // ── FDBK-24: the confirmation must reach the AI client, not just the server ──
+  // Reported from real use: the user pressed "I've done it" and nothing happened.
+  // MCP cannot push a message into an AI client, so if session_ask_user returns
+  // immediately and the model's turn ends, the click has no one to reach. The call
+  // is now held open and resolves the instant the user acts.
+
+  await check("session_ask_user resolves in-flight the moment the user confirms (FDBK-24)", async () => {
+    const press = (async () => {
+      await new Promise(r => setTimeout(r, 500));
+      await ctx.conn.client.Runtime.evaluate({
+        expression: `document.getElementById('devcdp-badge-host').shadowRoot.getElementById('btn').click()` });
+    })();
+    const t0 = Date.now();
+    const res = await call(ctx, "session_ask_user", { instruction: "Press the button, please.", wait_ms: 10000 });
+    await press;
+    assert.equal(res.acted, true, "the held-open call must resolve with the confirmation itself");
+    assert.equal(res.confirmedExplicitly, true);
+    assert.ok(Date.now() - t0 < 5000, "must resolve on the click, not sit out the full wait window");
+    assert.equal((await call(ctx, "session_poll_user_action", {})).acted, false,
+      "the answer belongs to the call that waited for it, not left over for the poll");
+  });
+
+  await check("an unanswered ask returns waiting:true, not an error, and the request survives (FDBK-24)", async () => {
+    const res = await call(ctx, "session_ask_user", { instruction: "No rush.", wait_ms: 400 });
+    assert.equal(res.waiting, true);
+    assert.ok(!res.acted);
+    assert.match(String(res.note || ""), /not an error/, "a quiet user is normal and the response must say so");
+    // The request outlives the wait window — a late click must still be picked up.
+    await ctx.conn.client.Runtime.evaluate({
+      expression: `document.getElementById('devcdp-badge-host').shadowRoot.getElementById('btn').click()` });
+    // FDBK-25: the moment the user answers, it is no longer their turn — the activity
+    // panel must stop saying "Your turn" even though nothing has collected the answer
+    // yet. It used to stay green until a poll happened, which looked like a dead button.
+    await until(async () => !!ctx.session.pendingAsk?.captured, { what: "the confirmation reaching the server" });
+    assert.notEqual(ctx.sessionPanel().status, "ask",
+      "an answered ask must stop painting 'Your turn', collected or not");
+    await until(async () => (await call(ctx, "session_poll_user_action", {})).acted, { what: "the late confirmation" });
   });
 
   await check("polling without an open handover still surfaces the user's help (COLLAB-2)", async () => {
@@ -2418,7 +2530,7 @@ try {
     assert.equal(seen.actions.at(-1).value, "[not captured]", "values must be private outside a handover");
 
     // Inside one: the model needs to know what the user chose.
-    await call(ctx, "session_ask_user", { instruction: "Type the reference you want me to use." });
+    await call(ctx, "session_ask_user", { instruction: "Type the reference you want me to use.", wait_ms: 0 });
     cursor = (await call(ctx, "session_get_user_actions", {})).nextCursor;
     await typeInto("input[name='reference']", "ORDER-4417");
     seen = await until(async () => {
@@ -2439,7 +2551,7 @@ try {
   await check("a sensitive field is redacted even while collaborating (SEC-2)", async () => {
     await call(ctx, "console_evaluate", { expression:
       `(function(){var i=document.createElement('input');i.name='password';i.id='pw';document.body.appendChild(i);return 'ok';})()` });
-    await call(ctx, "session_ask_user", { instruction: "Sign in." });
+    await call(ctx, "session_ask_user", { instruction: "Sign in.", wait_ms: 0 });
     const cursor = (await call(ctx, "session_get_user_actions", {})).nextCursor;
     await call(ctx, "console_evaluate", { expression:
       `(function(){var e=document.getElementById('pw');e.value='hunter2';e.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';})()` });

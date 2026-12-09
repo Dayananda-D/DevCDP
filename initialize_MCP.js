@@ -695,15 +695,26 @@ if not defined CHROME (
 
 if not exist "%PROFILE%" mkdir "%PROFILE%" >nul 2>&1
 
+rem The save-password bubble is browser chrome no automation can click; this profile
+rem preference is the stable way to stop it appearing. Only written when absent.
+if not exist "%PROFILE%\\Default\\Preferences" (
+  mkdir "%PROFILE%\\Default" >nul 2>&1
+  echo {"credentials_enable_service":false,"profile":{"password_manager_enabled":false}} > "%PROFILE%\\Default\\Preferences"
+)
+
 rem Flags after --load-extension come from the chromeFlags setting, baked in when
 rem initialize_MCP.js wrote this file — rerun it after changing chromeFlags.
+rem Keep --disable-features as ONE merged list: Chrome honours only the last one.
 start "" "%CHROME%" ^
   --remote-debugging-port=%PORT% ^
   --user-data-dir="%PROFILE%" ^
   --no-first-run ^
   --no-default-browser-check ^
   --disable-backgrounding-occluded-windows ^
-  --disable-features=CalculateNativeWinOcclusion ^
+  --disable-features=CalculateNativeWinOcclusion,Translate,PasswordLeakDetection ^
+  --disable-renderer-backgrounding ^
+  --disable-background-timer-throttling ^
+  --disable-save-password-bubble ^
   --no-restore-session-state ^
   --hide-crash-restore-bubble ^
   --disable-extensions-except="%EXT%" ^
