@@ -25,7 +25,7 @@ const GROUPS = {
   budget: ["maxResponseBytes"],
   privacy: ["captureInputValues", "maxPostDataBytes"],
   knowledge: ["docsRoot", "sharedMemoryDir", "memoryDir", "apiProbePaths"],
-  app: ["dialogSelectors", "testAttributes"],
+  app: ["dialogSelectors", "testAttributes", "dialogPolicy"],
   buffers: ["consoleBufferSize", "networkBufferSize", "mutationBufferSize", "activityBufferSize", "streamBufferSize", "maxStreamMessageBytes"],
 };
 
@@ -113,6 +113,9 @@ defineTool({
       chromeProfile: cfg.chromeProfile,
       disableWebSecurity: cfg.disableWebSecurity,
       chromeFlags: cfg.chromeFlags,
+
+      "//dialogs": "Native alert/confirm/prompt dialogs freeze the page, so something must answer them. 'accept' (default) or 'dismiss' answer instantly; 'manual' leaves them on screen for a human or dialog_handle. dialog_expect overrides this per dialog.",
+      dialogPolicy: cfg.dialogPolicy,
 
       "//indicator": "The identity chip and the 1px edge border that mark a tab as driven by DevCDP. badge:false removes all of it. edgePulse makes the border breathe while DevCDP is driving; it always goes still and green when control is handed to you.",
       badge: cfg.badge,

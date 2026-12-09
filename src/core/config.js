@@ -77,6 +77,16 @@ const DEFAULTS = {
   preferredBrowser: "auto",
   chromeFlags: [],                  // extra command-line flags, appended last
 
+  // What to do when the page raises a native browser dialog — alert(), confirm(),
+  // prompt(), or the "Reload site?" unload warning. These freeze the page's JS, so
+  // something has to answer them. 'accept' (default) and 'dismiss' answer instantly;
+  // 'manual' leaves the dialog on screen for a human (or dialog_handle) to answer —
+  // most tools will stall until someone does. dialog_expect overrides this for the
+  // next dialog regardless of policy, and the unload warning is always accepted
+  // unless dialog_expect says otherwise, because dismissing it silently blocks
+  // every reload and navigation.
+  dialogPolicy: "accept",
+
   // ── in-page UI (F2) ──
   badge: true,
   // Where the overlay parks itself before the user moves it. Top centre by default:
@@ -375,6 +385,7 @@ export function loadConfig(overrides = {}) {
     log.info("config", "toastPosition is an alias of toastCorner — both are honoured");
   }
   if (!["session", "single"].includes(cfg.tabGroupMode)) cfg.tabGroupMode = "session";
+  if (!["accept", "dismiss", "manual"].includes(cfg.dialogPolicy)) cfg.dialogPolicy = "accept";
   if (!Array.isArray(cfg.chromeFlags)) cfg.chromeFlags = [];
 
   const clamp = (key, lo, hi, fallback) => {

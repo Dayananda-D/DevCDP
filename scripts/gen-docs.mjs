@@ -22,8 +22,9 @@ const GROUPS = [
     "Chrome does not replay console history to a debugger that attaches later, so anything logged before attach is gone — reproduce it, or reload."],
   ["Network", ["network_get_requests", "network_wait_for_request", "network_get_messages", "network_get_response_body", "network_clear"],
     "Response bodies are opt-in because they are large, and Chrome discards them on navigation — read them while the page is still on the same document."],
-  ["DOM", ["dom_query", "dom_list_frames", "dom_get_html", "dom_get_mutations", "dialog_detect"],
-    "If a selector finds nothing, the content is often in an iframe: `dom_list_frames` will show it and `frame:'all'` will search it. Dialog detection is structural, so it works regardless of UI framework."],
+  ["DOM", ["dom_query", "dom_list_frames", "dom_get_html", "dom_get_mutations", "dialog_detect", "dialog_expect", "dialog_handle"],
+    "If a selector finds nothing, the content is often in an iframe: `dom_list_frames` will show it and `frame:'all'` will search it. Dialog detection is structural, so it works regardless of UI framework. "
+    + "Native alert/confirm/prompt dialogs are browser chrome no click can reach: decide the NEXT one's answer with `dialog_expect` before triggering it, and answer one already open with `dialog_handle`."],
   ["Driving the page", ["ui_inspect", "ui_click", "ui_fill", "ui_type", "ui_select", "ui_check",
     "ui_press", "ui_hover", "ui_scroll", "ui_drag", "ui_upload", "ui_wait_for", "page_screenshot"],
     "Every action waits until the element is genuinely actionable — rendered, enabled, no longer moving, and not "

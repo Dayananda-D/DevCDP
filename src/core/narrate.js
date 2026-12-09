@@ -55,6 +55,8 @@ const VERBS = {
   dom_get_mutations: "checking what changed",
   dom_list_frames: "listing frames",
   dialog_detect: "looking for a dialog",
+  dialog_expect: "deciding the next dialog's answer",
+  dialog_handle: "answering the open dialog",
   source_search: "searching the source",
   source_get_script: "reading a script",
   source_list_scripts: "listing scripts",
