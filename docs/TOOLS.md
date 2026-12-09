@@ -379,7 +379,7 @@ Arguments:
   - `button` · *string* · default `"left"` · one of `left`, `right`, `middle` — Which mouse button.
   - `click_count` · *number* · default `1` — 2 for a double-click.
   - `modifiers` · *array* — Held while clicking: shift, ctrl, alt, meta.
-  - `force` · *boolean* · default `false` — Skip the hit-test and click the centre regardless of what is on top. A last resort — it is how you click the wrong thing.
+  - `force` · *boolean* · default `false` — Override every readiness gate — hidden, disabled, covered — and click the element's coordinates regardless. A last resort — it is how you click the wrong thing.
 
 *Changes page or app state.*
 

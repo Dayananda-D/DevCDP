@@ -1034,6 +1034,86 @@ try {
       `document.getElementById('grow').disabled = false; 'ok'` });
   });
 
+  // ── FDBK-16: controls real frameworks build that fail a textbook visibility test ──
+  // Reported from live use on an ExtJS/ag-Grid app: ui_click refused genuinely
+  // clickable controls as "not rendered", and force did not override the refusal.
+
+  await check("a transparent native input (styled-checkbox pattern) is clickable, not 'not rendered' (FDBK-16)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var w = document.createElement('div'); w.id = 'cbx-wrap';
+      w.style.cssText = 'position:relative;width:18px;height:18px';
+      w.innerHTML = '<span style="position:absolute;inset:0;background:#ddd;border:1px solid #888"></span>'
+        + '<input id="cbx" type="checkbox" style="position:absolute;inset:0;margin:0;opacity:0;cursor:pointer">';
+      document.body.appendChild(w); 'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#cbx" });
+    assert.equal(res.clicked.id, "cbx");
+    const checked = (await call(ctx, "console_evaluate", { expression: "document.getElementById('cbx').checked" })).value;
+    assert.equal(checked, true, "the click must really toggle the opacity:0 checkbox");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('cbx-wrap').remove(); 'ok'" });
+  });
+
+  await check("a label painted over its opacity:0 input counts as the input, not a blocker (FDBK-16)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var w = document.createElement('div'); w.id = 'lbl-wrap';
+      w.style.cssText = 'position:relative;width:120px;height:22px';
+      w.innerHTML = '<input id="lbx" type="checkbox" style="position:absolute;left:0;top:0;width:18px;height:18px;margin:0;opacity:0">'
+        + '<label for="lbx" style="position:absolute;inset:0;background:#eee;z-index:2;cursor:pointer">Styled box</label>';
+      document.body.appendChild(w); 'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#lbx" });
+    assert.equal(res.clicked.id, "lbx");
+    const checked = (await call(ctx, "console_evaluate", { expression: "document.getElementById('lbx').checked" })).value;
+    assert.equal(checked, true, "the click lands on the label, which the browser forwards to the input");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('lbl-wrap').remove(); 'ok'" });
+  });
+
+  await check("aria-hidden on a visible control does not block clicking (FDBK-16)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button'); b.id = 'ah-btn'; b.textContent = 'Icon action';
+      b.setAttribute('aria-hidden', 'true');
+      window.__ahHits = 0; b.addEventListener('click', function(e){ if (e.isTrusted) window.__ahHits++; });
+      document.body.appendChild(b); 'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#ah-btn" });
+    assert.equal(res.clicked.id, "ah-btn");
+    const hits = (await call(ctx, "console_evaluate", { expression: "window.__ahHits" })).value;
+    assert.equal(hits, 1, "aria-hidden is an accessibility fact, not a render fact — the click must land");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('ah-btn').remove(); 'ok'" });
+  });
+
+  await check("a zero-size wrapper with a visible child is clicked via the child (FDBK-16)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var w = document.createElement('div'); w.id = 'zs-wrap';
+      w.style.cssText = 'position:relative;width:0;height:0;overflow:visible';
+      var inner = document.createElement('button'); inner.id = 'zs-inner'; inner.textContent = 'Zero-size target';
+      inner.style.cssText = 'position:absolute;left:0;top:0;width:140px;height:28px';
+      w.appendChild(inner); document.body.appendChild(w);
+      window.__zsHits = 0; w.addEventListener('click', function(e){ if (e.isTrusted) window.__zsHits++; });
+      'ok'` });
+    const res = await call(ctx, "ui_click", { selector: "#zs-wrap" });
+    assert.match(String(res.note || ""), /zero-size/, "aiming at the descendant must be reported, not silent");
+    const hits = (await call(ctx, "console_evaluate", { expression: "window.__zsHits" })).value;
+    assert.equal(hits, 1, "the click must bubble up to the zero-size wrapper");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('zs-wrap').remove(); 'ok'" });
+  });
+
+  await check("force overrides a 'hidden' verdict instead of being ignored (FDBK-16)", async () => {
+    await call(ctx, "console_evaluate", { expression: `
+      var b = document.createElement('button'); b.id = 'vh-btn'; b.textContent = 'Ghost';
+      b.style.cssText = 'visibility:hidden;width:80px;height:24px';
+      document.body.appendChild(b); 'ok'` });
+    await assert.rejects(
+      () => call(ctx, "ui_click", { selector: "#vh-btn", timeout_ms: 400 }),
+      e => {
+        assert.equal(e.details.reason, "hidden");
+        assert.match(String(e.details.detail || ""), /visibility:hidden/, "the exact cause must be named, not a generic 'not rendered'");
+        assert.match(e.hint, /force:true/, "the escape hatch must be offered");
+        return true;
+      });
+    const forced = await call(ctx, "ui_click", { selector: "#vh-btn", force: true });
+    assert.equal(forced.forced, true);
+    assert.ok((forced.forcedPast || []).includes("hidden"), "must say which gate was overridden");
+    await call(ctx, "console_evaluate", { expression: "document.getElementById('vh-btn').remove(); 'ok'" });
+  });
+
   await check("ui_fill sets a value the application can actually see", async () => {
     // The native setter path matters: assigning .value directly is invisible to
     // frameworks that track it, which is how a filled form submits an empty field.
