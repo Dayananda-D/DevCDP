@@ -1725,6 +1725,59 @@ try {
     }
   });
 
+  await check("the newer client's update_plan events are mirrored too (PLAN-2)", async () => {
+    // Claude Code renamed its plan tool: the plan now arrives as tool_input.items,
+    // and incremental {advance:true} calls carry no items at all — the resolved
+    // position lives only in the response text.
+    const plansDir = fs.mkdtempSync(path.join(os.tmpdir(), "devcdp-plans2-"));
+    const bare = createContext({ port: 65002, memoryDir, badge: false, plansDir });
+    bare.conn = new Connection(bare);
+    const hook = evt => execFileSync(process.execPath, [path.resolve("scripts/plan-hook.mjs")], {
+      input: JSON.stringify(evt), env: { ...process.env, DEVCDP_PLANS_DIR: plansDir },
+    });
+    try {
+      // 1. The full plan, in the new shape.
+      hook({
+        cwd: process.cwd(), session_id: "conv-2", tool_name: "mcp__ccd_turn__update_plan",
+        tool_input: { items: [
+          { content: "reproduce the bug", status: "completed" },
+          { content: "find the handler", status: "in_progress" },
+          { content: "fix and retest", status: "pending" },
+        ], scope: "first_task" },
+        tool_response: { content: [{ type: "text", text: "Plan shown (3 steps)." }] },
+      });
+      const file = planFileFor(bare.cfg);
+      assert.ok(fs.existsSync(file), "an items-shaped event must write the plan file");
+      assert.equal(adoptExternalPlan(bare), true);
+      assert.equal(bare.session.steps.length, 3);
+      assert.equal(bare.session.steps[0].status, "done");
+      assert.equal(bare.session.currentStepIdx, 1, "the in_progress item must be the current step");
+
+      // 2. An advance carries no items; the response text drives the merge.
+      hook({
+        cwd: process.cwd(), session_id: "conv-2", tool_name: "mcp__ccd_turn__update_plan",
+        tool_input: { advance: true },
+        tool_response: { content: [{ type: "text", text: "Plan updated: step 3 of 3 is in progress." }] },
+      });
+      assert.equal(adoptExternalPlan(bare), true, "the merged advance must be re-adopted");
+      assert.equal(bare.session.steps[1].status, "done", "everything before the named step is done");
+      assert.equal(bare.session.currentStepIdx, 2, "the named step is current");
+
+      // 3. A step count that does not match the stored plan must not corrupt it.
+      const before = fs.readFileSync(file, "utf8");
+      hook({
+        cwd: process.cwd(), session_id: "conv-2", tool_name: "mcp__ccd_turn__update_plan",
+        tool_input: { advance: true },
+        tool_response: { content: [{ type: "text", text: "Plan updated: step 2 of 9 is in progress." }] },
+      });
+      assert.equal(fs.readFileSync(file, "utf8"), before,
+        "a mismatched count means a different plan — leave the file alone");
+    } finally {
+      bare.registry.releaseAll();
+      fs.rmSync(plansDir, { recursive: true, force: true });
+    }
+  });
+
   await check("profile cloning copies identity, skips dead weight, and survives locked files (CLONE-1)", async () => {
     const src = fs.mkdtempSync(path.join(os.tmpdir(), "devcdp-clone-src-"));
     const dst = path.join(os.tmpdir(), `devcdp-clone-dst-${process.pid}`);

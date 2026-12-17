@@ -19,7 +19,7 @@ import {
   TARGETS, detected, readConfig, writeAtomic, configureTarget,
   entriesFor, applyEntries, isStaleEntry, snippetFor, writeLauncher,
   GUIDANCE_DIR, loadGuidance, guidanceTargetFor, writeGuidance, stripDevCdpEndpoint,
-  wirePlanHook,
+  wirePlanHook, PLAN_TOOL_MATCHER, PLAN_HOOK_SCRIPT, PLAN_TOOL_ENV,
 } from "../initialize_MCP.js";
 import { browserCandidates } from "../src/cdp/launch.js";
 
@@ -739,8 +739,9 @@ await check("the plan hook is wired into Claude Code settings, idempotently", ()
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(data.model, "fable", "unrelated settings must survive");
   assert.ok(Array.isArray(data.hooks.Stop), "existing hooks must survive");
-  const entry = data.hooks.PostToolUse.find(m => m.matcher === "TodoWrite");
-  assert.ok(entry, "a TodoWrite matcher must exist");
+  const entry = data.hooks.PostToolUse.find(m => m.matcher === PLAN_TOOL_MATCHER);
+  assert.ok(entry, "the matcher must name every plan tool Claude Code has shipped");
+  assert.match(PLAN_TOOL_MATCHER, /update_plan/, "newer clients plan through update_plan, not TodoWrite");
   assert.ok(entry.hooks.some(h => h.command.includes("plan-hook.mjs")));
 
   const second = wirePlanHook(file);
@@ -750,6 +751,83 @@ await check("the plan hook is wired into Claude Code settings, idempotently", ()
   assert.equal(again.hooks.PostToolUse[0].hooks.length, 1);
 });
 
+await check("an install wired for TodoWrite alone is upgraded, not left dead (PLAN-1)", () => {
+  // What every pre-5.2 install looks like: our hook under a matcher that names a
+  // plan tool Claude Code no longer has — so the hook never fires again.
+  const file = path.join(ROOT, "claude-settings-stale.json");
+  fs.writeFileSync(file, JSON.stringify({ hooks: { PostToolUse: [
+    { matcher: "TodoWrite", hooks: [
+      { type: "command", command: `node "${PLAN_HOOK_SCRIPT}"` },
+      { type: "command", command: "node their-own-hook.js" },
+    ] },
+  ] } }), "utf8");
+
+  const res = wirePlanHook(file);
+  assert.equal(res.status, "upgraded", "a stale matcher must be upgraded, not reported as already wired");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  const fresh = data.hooks.PostToolUse.find(m => m.matcher === PLAN_TOOL_MATCHER);
+  assert.ok(fresh && fresh.hooks.some(h => h.command.includes("plan-hook.mjs")),
+    "our hook must now sit under the current matcher");
+  const old = data.hooks.PostToolUse.find(m => m.matcher === "TodoWrite");
+  assert.ok(old && old.hooks.some(h => h.command.includes("their-own-hook")),
+    "the user's own hook keeps its matcher — widening it is not ours to decide");
+  assert.ok(!old.hooks.some(h => h.command.includes("plan-hook.mjs")),
+    "and ours must not be left behind under the dead matcher");
+
+  assert.equal(wirePlanHook(file).status, "already", "the upgrade must be idempotent");
+
+  // A stale entry that held only our hook disappears entirely.
+  const solo = path.join(ROOT, "claude-settings-stale-solo.json");
+  fs.writeFileSync(solo, JSON.stringify({ hooks: { PostToolUse: [
+    { matcher: "TodoWrite", hooks: [{ type: "command", command: `node "${PLAN_HOOK_SCRIPT}"` }] },
+  ] } }), "utf8");
+  assert.equal(wirePlanHook(solo).status, "upgraded");
+  const d2 = JSON.parse(fs.readFileSync(solo, "utf8"));
+  assert.equal(d2.hooks.PostToolUse.length, 1, "the emptied TodoWrite entry must not linger");
+  assert.equal(d2.hooks.PostToolUse[0].matcher, PLAN_TOOL_MATCHER);
+});
+
+await check("wiring the hook also keeps the plan tool available on every model (PLAN-3)", () => {
+  // A hook on the plan tool is useless when the client withholds the tool itself
+  // (newer Claude Code enables it per model), so wiring must set the env vars too.
+  const file = path.join(ROOT, "claude-settings-env.json");
+  fs.writeFileSync(file, "{}", "utf8");
+  assert.equal(wirePlanHook(file).status, "configured");
+  let data = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const [k, v] of Object.entries(PLAN_TOOL_ENV)) {
+    assert.equal(data.env?.[k], v, `${k} must be written alongside the hook`);
+  }
+
+  // A value the user chose themselves is theirs — never overwritten.
+  const theirs = path.join(ROOT, "claude-settings-env-theirs.json");
+  fs.writeFileSync(theirs, JSON.stringify({
+    env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: "0", UNRELATED: "x" },
+  }), "utf8");
+  assert.equal(wirePlanHook(theirs).status, "configured");
+  data = JSON.parse(fs.readFileSync(theirs, "utf8"));
+  assert.equal(data.env.CLAUDE_CODE_ENABLE_TODO_TOOLS, "0", "the user's own value must stay");
+  assert.equal(data.env.UNRELATED, "x", "unrelated env keys must stay");
+  assert.equal(data.env.CLAUDE_CODE_ENABLE_TASKS, PLAN_TOOL_ENV.CLAUDE_CODE_ENABLE_TASKS,
+    "the missing key is still added");
+
+  // An install whose hook is already current but predates the env keys gets them
+  // on a re-run — that is the whole upgrade path for existing users.
+  const wired = path.join(ROOT, "claude-settings-env-wired.json");
+  fs.writeFileSync(wired, JSON.stringify({ hooks: { PostToolUse: [
+    { matcher: PLAN_TOOL_MATCHER, hooks: [{ type: "command", command: `node "${PLAN_HOOK_SCRIPT}"` }] },
+  ] } }), "utf8");
+  let res = wirePlanHook(wired);
+  assert.equal(res.status, "already");
+  assert.equal(res.env, true, "the env top-up must be reported so the wizard can say so");
+  data = JSON.parse(fs.readFileSync(wired, "utf8"));
+  for (const [k, v] of Object.entries(PLAN_TOOL_ENV)) {
+    assert.equal(data.env?.[k], v, `${k} must be topped up on an already-wired install`);
+  }
+  res = wirePlanHook(wired);
+  assert.equal(res.status, "already");
+  assert.equal(res.wrote, false, "the top-up must be idempotent");
+});
+
 await check("the plan hook never rewrites settings it cannot parse", () => {
   const file = path.join(ROOT, "claude-settings-broken.json");
   const original = `{ "hooks": { },, }`;
@@ -757,7 +835,7 @@ await check("the plan hook never rewrites settings it cannot parse", () => {
   const res = wirePlanHook(file);
   assert.equal(res.status, "skipped");
   assert.equal(fs.readFileSync(file, "utf8"), original, "the file must be byte-identical");
-  assert.ok(res.snippet.includes("TodoWrite"), "and a snippet must be handed back");
+  assert.ok(res.snippet.includes(PLAN_TOOL_MATCHER), "and a snippet must be handed back");
 });
 
 await check("a missing settings file is created with just the hook", () => {
@@ -765,7 +843,7 @@ await check("a missing settings file is created with just the hook", () => {
   const res = wirePlanHook(file);
   assert.equal(res.status, "configured");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
-  assert.equal(data.hooks.PostToolUse[0].matcher, "TodoWrite");
+  assert.equal(data.hooks.PostToolUse[0].matcher, PLAN_TOOL_MATCHER);
 });
 
 try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch (_) {}

@@ -157,7 +157,7 @@ For Claude Code, add to `~/.claude/settings.json` (or a project's
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "TodoWrite",
+        "matcher": "TodoWrite|update_plan|mcp__ccd_turn__update_plan",
         "hooks": [
           { "type": "command", "command": "node \"<path-to-devcdp>/scripts/plan-hook.mjs\"" }
         ]
@@ -166,6 +166,31 @@ For Claude Code, add to `~/.claude/settings.json` (or a project's
   }
 }
 ```
+
+The matcher names every plan tool Claude Code has shipped — `TodoWrite` in older
+versions, `update_plan` in newer ones — because a matcher naming only one of them
+goes silent when the client renames the tool. Re-running the setup wizard
+(`node initialize_MCP.js`) upgrades an older matcher in place.
+
+One more thing the mirror cannot fix on its own: newer Claude Code gives its plan
+tool only to some models by default, so on other models the assistant has nothing
+to plan *with* and the panel stays empty no matter how the hook is wired. The setup
+wizard therefore also writes two environment variables that restore the tool for
+every model (values you have set yourself are never touched). Wiring by hand, add
+them to the same settings file:
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+    "CLAUDE_CODE_ENABLE_TASKS": "0"
+  }
+}
+```
+
+The second line keeps the tool in the `TodoWrite` shape this hook parses. The
+usage guidance the wizard writes also asks the assistant to keep its plan updated
+during multi-step work, so there is usually a plan to mirror without being asked.
 
 An explicit plan the model stages with `session_start` always outranks the mirror;
 `session_end` hands the panel back to it. Turn the mirror off with

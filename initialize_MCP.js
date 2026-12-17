@@ -560,17 +560,44 @@ export function configureTarget(target, { playwrightVersion = null, includeAutom
 // ─── plan hook (Claude Code) ─────────────────────────────────────────────────
 // scripts/plan-hook.mjs mirrors the assistant's own todo list into the on-page
 // panel (see GETTING-STARTED.md). Claude Code runs it as a PostToolUse hook on
-// TodoWrite, configured in ~/.claude/settings.json — a plain-JSON file, so the
-// same never-write-what-we-cannot-parse rule as the MCP configs applies.
+// its plan tool, configured in ~/.claude/settings.json — a plain-JSON file, so
+// the same never-write-what-we-cannot-parse rule as the MCP configs applies.
 
 export const CLAUDE_SETTINGS_FILE = path.join(os.homedir(), ".claude", "settings.json");
 export const PLAN_HOOK_SCRIPT = path.join(__dirname, "scripts", "plan-hook.mjs");
 
+// Every plan tool Claude Code has shipped, as a hook matcher (exact-name list).
+// TodoWrite is the old one; newer versions plan through update_plan, so a matcher
+// naming only TodoWrite never fires again — wirePlanHook upgrades those in place.
+export const PLAN_TOOL_MATCHER = "TodoWrite|update_plan|mcp__ccd_turn__update_plan";
+
+// A hook on the plan tool is useless when the client withholds the tool itself:
+// newer Claude Code enables its todo tools per model, and a model outside that
+// list never plans, so the panel stays empty however the hook is wired. These
+// restore the tool for every model, in the TodoWrite shape the hook parses.
+export const PLAN_TOOL_ENV = {
+  CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
+  CLAUDE_CODE_ENABLE_TASKS: "0",
+};
+
+/** Adds the PLAN_TOOL_ENV keys that are absent; a value the user set stays theirs. */
+function ensurePlanToolEnv(data) {
+  if (typeof data.env !== "object" || data.env === null) data.env = {};
+  let added = false;
+  for (const [k, v] of Object.entries(PLAN_TOOL_ENV)) {
+    if (!(k in data.env)) { data.env[k] = v; added = true; }
+  }
+  return added;
+}
+
 export function wirePlanHook(file = CLAUDE_SETTINGS_FILE) {
   const command = `node "${PLAN_HOOK_SCRIPT}"`;
-  const snippet = JSON.stringify({ hooks: { PostToolUse: [
-    { matcher: "TodoWrite", hooks: [{ type: "command", command }] },
-  ] } }, null, 2);
+  const snippet = JSON.stringify({
+    env: PLAN_TOOL_ENV,
+    hooks: { PostToolUse: [
+      { matcher: PLAN_TOOL_MATCHER, hooks: [{ type: "command", command }] },
+    ] },
+  }, null, 2);
 
   const read = readConfig({ file, hasFile: fs.existsSync(file) });
   if (!read.ok) return { status: "skipped", reason: read.reason, snippet, wrote: false };
@@ -579,17 +606,36 @@ export function wirePlanHook(file = CLAUDE_SETTINGS_FILE) {
   if (typeof data.hooks !== "object" || data.hooks === null) data.hooks = {};
   if (!Array.isArray(data.hooks.PostToolUse)) data.hooks.PostToolUse = [];
 
-  const wired = data.hooks.PostToolUse.some(m => Array.isArray(m?.hooks)
-    && m.hooks.some(h => typeof h?.command === "string" && h.command.includes("plan-hook.mjs")));
-  if (wired) return { status: "already", wrote: false, file };
+  const ours = h => typeof h?.command === "string" && h.command.includes("plan-hook.mjs");
+  const carriers = data.hooks.PostToolUse.filter(m => Array.isArray(m?.hooks) && m.hooks.some(ours));
 
-  let matcher = data.hooks.PostToolUse.find(m => m?.matcher === "TodoWrite" && Array.isArray(m.hooks));
-  if (!matcher) { matcher = { matcher: "TodoWrite", hooks: [] }; data.hooks.PostToolUse.push(matcher); }
+  if (carriers.some(m => typeof m.matcher === "string" && m.matcher.includes("update_plan"))) {
+    // The hook is current — but an install from before the env keys existed still
+    // needs them, or models outside the client's default list cannot plan at all.
+    if (!ensurePlanToolEnv(data)) return { status: "already", wrote: false, file };
+    try {
+      const backup = writeAtomic(file, data);
+      return { status: "already", wrote: true, env: true, backup, file };
+    } catch (e) {
+      return { status: "skipped", reason: e.message, snippet, wrote: false };
+    }
+  }
+
+  // Wired, but under a matcher that no longer names the client's plan tool: pull
+  // our hook out (other hooks in the entry keep their matcher — widening it is not
+  // ours to decide) and re-add it below under the current matcher.
+  const upgraded = carriers.length > 0;
+  for (const m of carriers) m.hooks = m.hooks.filter(h => !ours(h));
+  data.hooks.PostToolUse = data.hooks.PostToolUse.filter(m => !(carriers.includes(m) && m.hooks.length === 0));
+
+  let matcher = data.hooks.PostToolUse.find(m => m?.matcher === PLAN_TOOL_MATCHER && Array.isArray(m.hooks));
+  if (!matcher) { matcher = { matcher: PLAN_TOOL_MATCHER, hooks: [] }; data.hooks.PostToolUse.push(matcher); }
   matcher.hooks.push({ type: "command", command });
+  const env = ensurePlanToolEnv(data);
 
   try {
     const backup = writeAtomic(file, data);
-    return { status: "configured", wrote: true, backup, file };
+    return { status: upgraded ? "upgraded" : "configured", wrote: true, env, backup, file };
   } catch (e) {
     return { status: "skipped", reason: e.message, snippet, wrote: false };
   }
@@ -894,11 +940,18 @@ async function run() {
   if (includePlanHook) {
     say("");
     const hook = wirePlanHook();
-    if (hook.status === "configured") {
-      say(`  ${c.g("plan hook")} ${c.dim(`${hook.file}  (PostToolUse → TodoWrite)`)}`);
+    if (hook.status === "configured" || hook.status === "upgraded") {
+      const note = hook.status === "upgraded"
+        ? "matcher updated — the old one named a plan tool Claude Code no longer has"
+        : `PostToolUse → ${PLAN_TOOL_MATCHER}`;
+      say(`  ${c.g("plan hook")} ${c.dim(`${hook.file}  (${note})`)}`);
+      if (hook.env) say(`     ${c.dim("env: todo tools enabled for every model, so there is a plan to mirror")}`);
       if (hook.backup) say(`     ${c.dim(`backup: ${path.basename(hook.backup)}`)}`);
     } else if (hook.status === "already") {
-      say(`  ${c.g("plan hook")} ${c.dim("already wired — left as it is")}`);
+      say(`  ${c.g("plan hook")} ${c.dim(hook.env
+        ? "already wired — added the env vars that keep the plan tool available on every model"
+        : "already wired — left as it is")}`);
+      if (hook.backup) say(`     ${c.dim(`backup: ${path.basename(hook.backup)}`)}`);
     } else {
       say(`  ${c.y("!")} plan hook skipped — ${hook.reason}`);
       say(`     ${c.dim("Nothing was written. Merge this into ~/.claude/settings.json yourself:")}`);
