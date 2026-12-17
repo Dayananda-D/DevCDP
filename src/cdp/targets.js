@@ -12,7 +12,7 @@
 // answer. Claims held by other sessions (F1) are excluded before we choose, and
 // ambiguity is reported rather than silently resolved.
 
-import CDP from "chrome-remote-interface";
+import { cdpConnect, cdpList, cdpVersion, findEveryday } from "./transport.js";
 import { DevCdpError, CODES, fail } from "../core/errors.js";
 import { log } from "../core/log.js";
 import { reapClosedTabs } from "./registry.js";
@@ -27,8 +27,16 @@ const isRealPage = t =>
 export async function listPageTargets(host, port) {
   let all;
   try {
-    all = await CDP.List({ host, port });
+    all = await cdpList({ host, port });
   } catch (e) {
+    if (e instanceof DevCdpError) throw e;
+    // A browser in "Allow remote debugging" mode listens but answers 404 here, so
+    // "start it with --remote-debugging-port" would be exactly the wrong advice.
+    if ((await findEveryday().catch(() => [])).some(b => b.port === port)) {
+      fail(CODES.CHROME_UNREACHABLE,
+        `Port ${port} is the user's everyday browser, which only accepts connections the user approves.`,
+        "Call devtools_connect(browser:'everyday') to ask for access, or browser:'new' for a separate debug browser.");
+    }
     fail(CODES.CHROME_UNREACHABLE,
       `Chrome is not reachable at ${host}:${port}.`,
       `Start it with --remote-debugging-port=${port} (use debug-chrome.bat), then retry — and if it starts with no `
@@ -49,21 +57,23 @@ export async function listPageTargets(host, port) {
  */
 export async function probeVisibility(host, port, targets, timeoutMs = 1200) {
   const probe = async t => {
-    let c;
+    let c, timer;
+    // The deadline covers the evaluation too: a tab the browser has put to sleep accepts
+    // the connection and then never answers, and an everyday browser is full of those.
+    const deadline = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("probe timeout")), timeoutMs); });
+    deadline.catch(() => {});
     try {
-      c = await Promise.race([
-        CDP({ host, port, target: t.id }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("probe timeout")), timeoutMs)),
-      ]);
-      const { result } = await c.Runtime.evaluate({
+      c = await Promise.race([cdpConnect({ host, port, target: t.id }), deadline]);
+      const { result } = await Promise.race([c.Runtime.evaluate({
         expression: `JSON.stringify({v:document.visibilityState,f:document.hasFocus()})`,
         returnByValue: true,
-      });
+      }), deadline]);
       const { v, f } = JSON.parse(result.value || "{}");
       return { id: t.id, visible: v === "visible", focused: !!f };
     } catch (_) {
       return { id: t.id, visible: false, focused: false, probeFailed: true };
     } finally {
+      clearTimeout(timer);
       try { if (c) await c.close(); } catch (_) {}
     }
   };
@@ -208,7 +218,7 @@ export async function pickTarget({ host, port, target = "visible", excludeIds = 
 /** Which browser is actually answering on this port — so attaching can say so. */
 export async function browserVersion(host, port) {
   try {
-    const v = await CDP.Version({ host, port });
+    const v = await cdpVersion({ host, port });
     return { product: v.Browser || null, protocol: v["Protocol-Version"] || undefined };
   } catch (_) { return null; }
 }
@@ -238,7 +248,7 @@ export class TargetWatcher {
     if (this.client) return true;
     this.onCreated = onCreated; this.onChanged = onChanged; this.onDestroyed = onDestroyed;
     try {
-      this.client = await CDP({ host: this.host, port: this.port });
+      this.client = await cdpConnect({ host: this.host, port: this.port });
 
       // Enabling discovery replays every target that already exists as a
       // targetCreated event. Those are not new tabs, and adopting them would sweep
@@ -295,9 +305,9 @@ export class TargetWatcher {
 export async function createTarget(host, port, url = "about:blank", { newWindow = false } = {}) {
   let browser;
   try {
-    browser = await CDP({ host, port });                 // browser-level session
+    browser = await cdpConnect({ host, port });                 // browser-level session
     const { targetId } = await browser.Target.createTarget({ url, ...(newWindow ? { newWindow: true } : {}) });
-    const list = await CDP.List({ host, port });
+    const list = await cdpList({ host, port });
     const found = list.find(t => t.id === targetId);
     if (!found) fail(CODES.NO_TARGET, "Created a tab but Chrome did not list it.", "Retry devtools_connect.");
     return found;

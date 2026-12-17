@@ -69,6 +69,9 @@ const DEFAULTS = {
   // debugging on it, so this usually fails; "clone" is the working replacement.
   // Any other value is treated as a profile directory path.
   chromeProfile: "isolated",
+  // Where browser:'everyday' looks for the browser you normally use. Null finds Chrome's
+  // and Edge's own default directories; set it for Chrome Beta, Brave and the like.
+  everydayUserDataDir: null,
   chromePath: null,                 // explicit chrome.exe or msedge.exe, else auto-detected
   // Which browser to launch: "auto" follows the OS default (Edge when Edge is the
   // system default browser, Chrome otherwise), "chrome" and "edge" pin one — with the
@@ -259,6 +262,7 @@ const ENV_MAP = {
   DEVCDP_ACTIVITY_OPACITY:    ["activityPanelOpacity", Number],
   DEVCDP_ACTIVITY_MAX_ENTRIES:["activityPanelMaxEntries", Number],
   DEVCDP_CHROME_PROFILE:      ["chromeProfile",      String],
+  DEVCDP_EVERYDAY_USER_DATA_DIR: ["everydayUserDataDir", String],
   DEVCDP_CHROME_FLAGS:        ["chromeFlags",        v => v.split(/s+/).filter(Boolean)],
   DEVCDP_EVAL_TIMEOUT_MS:     ["evalTimeoutMs",      Number],
   DEVCDP_TOOL_TIMEOUT_MS:     ["toolTimeoutMs",      Number],

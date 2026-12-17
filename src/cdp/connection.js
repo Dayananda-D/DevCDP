@@ -23,7 +23,7 @@
 //   CONN-2 reconnect restored nothing. It now replays breakpoints + agent and
 //          verifies it landed on the same tab.
 
-import CDP from "chrome-remote-interface";
+import { cdpConnect, isEveryday } from "./transport.js";
 import { CODES, DevCdpError, fail } from "../core/errors.js";
 import { log } from "../core/log.js";
 import { pickTarget, createTarget, listPageTargets, TargetWatcher } from "./targets.js";
@@ -72,6 +72,9 @@ export class Connection {
   }
 
   get connected() { return !!this.client; }
+
+  /** Attached to the browser the user lives in, with their real logins and data. */
+  get everyday() { return isEveryday(this.port); }
 
   // ── liveness helpers ──────────────────────────────────────────────────────
 
@@ -283,7 +286,7 @@ export class Connection {
     try {
       // Bounded: a half-open socket to a hung browser would otherwise never settle.
       this.client = await this.withTimeout(
-        CDP({ host: this.host, port: this.port, target: chosen.id }),
+        cdpConnect({ host: this.host, port: this.port, target: chosen.id }),
         ctx.cfg.connectTimeoutMs,
         `CDP connect to ${chosen.id}`,
       );
@@ -442,6 +445,12 @@ export class Connection {
    */
   async launchOwnBrowser(url = "about:blank") {
     const ctx  = this.ctx;
+    // Asked for the user's own browser, a blank logged-out one is not a fallback — it is
+    // a different answer that looks like the right one.
+    if (this.everyday) {
+      fail(CODES.TARGET_CLAIMED, "The everyday browser would not give this session a tab of its own.",
+        "Retry devtools_connect(browser:'everyday', target:'new'), or use browser:'new' for a separate browser.");
+    }
     const port = await findFreePort(this.host, ctx.cfg.portRange, portsInUse());
 
     log.info("connection", `escalating to a browser of our own on port ${port}`);
@@ -712,10 +721,14 @@ export class Connection {
       const exp = this.dialogExpectation && Date.now() < this.dialogExpectation.until
         ? this.dialogExpectation : null;
       this.dialogExpectation = null;                               // one-shot: used or expired
+      // On the user's own accounts "Are you sure?" is a real question, so the built-in
+      // "accept" becomes "dismiss" there. A policy somebody chose is still obeyed.
+      const policy = this.everyday && ctx.cfg._meta?.provenance?.dialogPolicy === "default"
+        ? "dismiss" : ctx.cfg.dialogPolicy;
       const decision = exp ? (exp.accept ? "accept" : "dismiss")
-        : ctx.cfg.dialogPolicy === "manual" ? "manual"
+        : policy === "manual" ? "manual"
         : type === "beforeunload" ? "accept"
-        : ctx.cfg.dialogPolicy === "dismiss" ? "dismiss" : "accept";
+        : policy === "dismiss" ? "dismiss" : "accept";
 
       const short = (message || "").slice(0, 200);
       this.openDialog = { type, message: short, openedAt: new Date().toISOString(), leftOpen: decision === "manual" };
@@ -967,7 +980,7 @@ export class Connection {
     let client = null;
     try {
       client = await this.withTimeout(
-        CDP({ host: this.host, port: this.port, target: info.targetId }),
+        cdpConnect({ host: this.host, port: this.port, target: info.targetId }),
         this.ctx.cfg.connectTimeoutMs, `follow tab ${info.targetId}`);
       const source = buildAgentSource({ ...this.agentCfg, label: `${this.agentCfg.label} · opened tab` });
       await client.Page.enable();
@@ -1487,7 +1500,10 @@ export class Connection {
     try {
       const pages = await listPageTargets(this.host, this.port);
       stillThere = pages.some(t => t.id === previousId);
-    } catch (_) {}
+    } catch (e) {
+      // Lost access is not a closed tab, and reconnecting would prompt the user unasked.
+      if (this.everyday) throw e;
+    }
 
     if (!stillThere) {
       // A background reconnect must never conjure a tab. Silently opening one is
