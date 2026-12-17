@@ -91,6 +91,73 @@ function isVisible(el) {
 }
 
 /**
+ * Can input actually reach this element? Deliberately NOT isVisible.
+ *
+ * Real applications are full of controls a human clicks every day that fail a
+ * textbook visibility test: a native checkbox at opacity:0 under a styled box
+ * (the transparent input is exactly what receives the click), a perfectly visible
+ * button some framework labelled aria-hidden, a zero-size wrapper whose child
+ * paints all the pixels (ExtJS and grid frameworks do this constantly). Each of
+ * those used to be refused as "not rendered". The only conditions that belong
+ * here are the ones that stop input physically: no box at all, or
+ * visibility:hidden, which really does pass pointer events through.
+ */
+function clickableState(el) {
+  var cs; try { cs = getComputedStyle(el); } catch (_) { cs = null; }
+  if (!cs) return { ok: false, detail: 'Its computed style could not be read.' };
+  if (cs.display === 'none') return { ok: false, detail: 'display:none — it has no box to click.' };
+  if (cs.visibility === 'hidden' || cs.visibility === 'collapse') {
+    return { ok: false, detail: 'visibility:' + cs.visibility + ' — pointer events pass through it to whatever is behind.' };
+  }
+  var r; try { r = el.getBoundingClientRect(); } catch (_) { return { ok: false, detail: 'It has no box.' }; }
+  var notes = [];
+  if (parseFloat(cs.opacity || '1') === 0) notes.push('transparent');
+  if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') notes.push('ariaHidden');
+  if (r.width < 1 || r.height < 1) {
+    var d = largestVisibleDescendant(el);
+    if (!d) return { ok: false, detail: 'Its box is zero-size and nothing inside it is rendered — there is no pixel to aim at.' };
+    notes.push('zeroSize');
+    return { ok: true, rect: d.rect, aimNode: describe(d.el), notes: notes };
+  }
+  return { ok: true, rect: r, notes: notes };
+}
+
+/**
+ * The visible child that paints a zero-size control's pixels.
+ * Largest wins: a button's text span beats its 1px separator.
+ */
+function largestVisibleDescendant(el) {
+  var all; try { all = el.querySelectorAll('*'); } catch (_) { return null; }
+  var best = null, bestArea = 0;
+  for (var i = 0; i < all.length && i < 300; i++) {
+    var c = all[i];
+    if (ours(c)) continue;
+    var cs, r;
+    try { cs = getComputedStyle(c); r = c.getBoundingClientRect(); } catch (_) { continue; }
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') continue;
+    if (r.width < 1 || r.height < 1) continue;
+    var area = r.width * r.height;
+    if (area > bestArea) { best = { el: c, rect: r }; bestArea = area; }
+  }
+  return best;
+}
+
+/**
+ * A click that lands on the element's <label> is a click on the control — the
+ * browser forwards it. This is the other half of the styled-checkbox pattern:
+ * the label sits on top, the opacity:0 input underneath.
+ */
+function labelFor(top, el) {
+  try {
+    var lab = top.closest ? top.closest('label') : null;
+    if (!lab) return false;
+    if (lab.contains(el)) return true;
+    var f = lab.getAttribute('for');
+    return !!(f && el.id && f === el.id);
+  } catch (_) { return false; }
+}
+
+/**
  * Disabled in every way a real application expresses it.
  *
  * The native property alone is not enough: frameworks that build controls out of
@@ -336,26 +403,39 @@ function qualify(el, opts) {
     catch (_) { try { el.scrollIntoView(); } catch (__) {} }
   }
 
-  if (!isVisible(el)) return { ready: false, why: 'hidden', detail: 'Present in the DOM but not rendered.', node: describe(el) };
+  var forcedPast = [];
+  var state = clickableState(el);
+  if (!state.ok) {
+    if (!opts.force) return { ready: false, why: 'hidden', detail: state.detail, node: describe(el) };
+    forcedPast.push('hidden');
+    var rr; try { rr = el.getBoundingClientRect(); } catch (_) { rr = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+    state = { ok: true, rect: rr, notes: [] };
+  }
   if (opts.requireEnabled !== false && isDisabled(el)) {
-    return { ready: false, why: 'disabled', detail: 'The control is disabled, so input would be ignored.', node: describe(el) };
+    if (!opts.force) return { ready: false, why: 'disabled', detail: 'The control is disabled, so input would be ignored.', node: describe(el) };
+    forcedPast.push('disabled');
   }
 
-  var r; try { r = el.getBoundingClientRect(); } catch (_) { return { ready: false, why: 'no-box' }; }
+  var r = state.rect;
 
   // Still off-screen after scrolling means a scroll container that did not move —
-  // worth saying, because the usual cause is a virtualised list.
+  // worth saying, because the usual cause is a virtualised list. Force cannot help
+  // here: input is dispatched at viewport coordinates, and these are outside it.
   if (r.bottom < 0 || r.top > (window.innerHeight || 0) || r.right < 0 || r.left > (window.innerWidth || 0)) {
     return { ready: false, why: 'offscreen', detail: 'Outside the viewport even after scrolling into view.', rect: box(r) };
   }
 
   // Hit-testing happens in this frame's coordinates; dispatch happens in the page's.
   var off = frameOffset();
+  var extras = {};
+  if (state.aimNode) extras.aimedAtDescendant = state.aimNode;
+  if (forcedPast.length) extras.forcedPast = forcedPast;
 
   if (opts.hitTest === false) {
     var c = aimPoints(r)[0];
     var res = { ready: true, x: c.x + off.dx, y: c.y + off.dy, rect: box(r), node: describe(el),
                 frameOffset: off.dx || off.dy ? off : undefined };
+    for (var k in extras) res[k] = extras[k];
     // No gate, but still look: the caller asked to click blind (force), so the one
     // honest thing left is to report what is really at the point beside the target.
     var probed = topAt(c.x, c.y);
@@ -370,10 +450,12 @@ function qualify(el, opts) {
     var p = points[i];
     var top = topAt(p.x, p.y);
     if (!top) continue;
-    if (top === el || el.contains(top) || top.contains(el)) {
-      return { ready: true, x: p.x + off.dx, y: p.y + off.dy, rect: box(r), node: describe(el),
+    if (top === el || el.contains(top) || top.contains(el) || labelFor(top, el)) {
+      var okRes = { ready: true, x: p.x + off.dx, y: p.y + off.dy, rect: box(r), node: describe(el),
                aimedAt: i === 0 ? 'centre' : 'offset',
                frameOffset: (off.dx || off.dy || off.crossOrigin) ? off : undefined };
+      for (var k2 in extras) okRes[k2] = extras[k2];
+      return okRes;
     }
     if (!blocker) blocker = { node: describe(top), path: pathOf(top), isDevCdpOverlay: ours(top) };
   }
@@ -465,6 +547,7 @@ export function qualifyExpression(spec, opts = {}) {
         scroll: opts.scroll !== false,
         hitTest: opts.hitTest !== false,
         requireEnabled: opts.requireEnabled !== false,
+        force: opts.force === true,
       })});
       q.found = matches.length;
       if (matches.length > 1) q.candidates = matches.slice(0, 5).map(describe);

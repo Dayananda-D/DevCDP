@@ -169,6 +169,18 @@ export class Connection {
       }
 
       const wedged = err instanceof DevCdpError && err.code === CODES.PAGE_UNRESPONSIVE;
+
+      // A page frozen by a native dialog is not a runaway script. Auto-recovery
+      // terminates the page's running JS — which closes the dialog, ripping it out
+      // from under the human it was deliberately left for (dialogPolicy 'manual').
+      // Name the real cause instead.
+      if (wedged && this.openDialog) {
+        fail(CODES.PAGE_UNRESPONSIVE,
+          `The page is frozen by an open ${this.openDialog.type} dialog: "${this.openDialog.message}".`,
+          "Answer it with dialog_handle(response:'accept'|'dismiss'), or let the human click it. The page runs again the moment it is answered.",
+          { dialog: this.openDialog });
+      }
+
       if (!wedged || !recover || this._recovering) throw err;
 
       this._recovering = true;
@@ -201,6 +213,10 @@ export class Connection {
     if (host) this.host = host;
     if (port) this.port = port;
     this.targetSpec = target;
+    // Dialog state belongs to the page we were on; carrying it across an attach
+    // would make every evaluation blame a dialog that no longer exists.
+    this.openDialog = null;
+    this.dialogExpectation = null;
 
     if (this.client) await this.detach({ release: true, quiet: true });
 
@@ -687,10 +703,55 @@ export class Connection {
     });
 
     c.Page.javascriptDialogOpening(async ({ message, type }) => {
-      log.info("dialog", `${type} auto-accepted`, { message: (message || "").slice(0, 80) });
-      try { await c.Page.handleJavaScriptDialog({ accept: true }); } catch (_) {}
-      ctx.recordActivity("browser_dialog", { dialogType: type, message: (message || "").slice(0, 200), handled: "accepted" });
+      // A native dialog freezes the page's JS, so something has to answer it. The
+      // order of authority: a one-shot dialog_expect beats everything (it is the only
+      // way the model can choose BEFORE triggering the dialog); then dialogPolicy;
+      // and the unload warning ("Reload site?") is accepted under 'accept'/'dismiss'
+      // alike, because dismissing it would silently cancel every reload and
+      // navigation — only an explicit expectation or 'manual' may hold the page.
+      const exp = this.dialogExpectation && Date.now() < this.dialogExpectation.until
+        ? this.dialogExpectation : null;
+      this.dialogExpectation = null;                               // one-shot: used or expired
+      const decision = exp ? (exp.accept ? "accept" : "dismiss")
+        : ctx.cfg.dialogPolicy === "manual" ? "manual"
+        : type === "beforeunload" ? "accept"
+        : ctx.cfg.dialogPolicy === "dismiss" ? "dismiss" : "accept";
+
+      const short = (message || "").slice(0, 200);
+      this.openDialog = { type, message: short, openedAt: new Date().toISOString(), leftOpen: decision === "manual" };
+
+      if (decision === "manual") {
+        log.info("dialog", `${type} left open for a human (dialogPolicy 'manual')`, { message: short.slice(0, 80) });
+        ctx.recordActivity("browser_dialog", { dialogType: type, message: short, handled: "left open — answer it in the browser, or call dialog_handle" });
+        this.notifyAsk({ type: "browser_dialog", dialogType: type, message });
+        return;
+      }
+
+      const accept = decision === "accept";
+      log.info("dialog", `${type} auto-${accept ? "accepted" : "dismissed"}${exp ? " (dialog_expect)" : ""}`, { message: short.slice(0, 80) });
+      try {
+        await c.Page.handleJavaScriptDialog({
+          accept,
+          ...(accept && type === "prompt" && exp?.promptText != null ? { promptText: String(exp.promptText) } : {}),
+        });
+      } catch (_) {}
+      ctx.recordActivity("browser_dialog", {
+        dialogType: type, message: short,
+        handled: accept ? "accepted" : "dismissed",
+        ...(exp ? { decidedBy: "dialog_expect" } : {}),
+      });
       this.notifyAsk({ type: "browser_dialog", dialogType: type, message });
+    });
+
+    c.Page.javascriptDialogClosed(({ result }) => {
+      const d = this.openDialog;
+      this.openDialog = null;
+      // Only a dialog we left open needs a closing record — for handled ones the
+      // opening entry already says what happened, and a second row would be noise.
+      if (d?.leftOpen) {
+        ctx.recordActivity("browser_dialog_closed", { dialogType: d.type, accepted: result === true });
+        this.notifyAsk({ type: "browser_dialog_closed", dialogType: d.type, accepted: result === true });
+      }
     });
 
     // ── in-page agent events ──
@@ -1381,6 +1442,9 @@ export class Connection {
       ask.capturedAt = new Date().toISOString();
       this.clearAskInPage();
       this.setBadge("resuming", null);
+      // The model may be idle, so no tool dispatch will refresh the activity panel —
+      // push it now, or it keeps saying "Your turn" after the user already took theirs.
+      this.setSessionPanel(this.ctx.sessionPanel?.()).catch(() => {});
     }
   }
 
@@ -1486,6 +1550,8 @@ export class Connection {
   async detach({ release = true, quiet = false } = {}) {
     this.detaching = true;
     this.stopKeepalive();
+    this.openDialog = null;
+    this.dialogExpectation = null;
     await this.releaseFollowed();
     if (this.watcher) { await this.watcher.stop(); this.watcher = null; }
     this.clearPauseWatchdog();

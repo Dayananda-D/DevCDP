@@ -141,7 +141,7 @@ async function waitActionable(ctx, args, opts = {}) {
   }
 
   const why = {
-    hidden:   ["The element exists but is not rendered.", "It may be behind a collapsed panel or an inactive tab. Check with dom_query(visible_only:false)."],
+    hidden:   ["The element exists but cannot receive input — the exact reason is in details.", "It may be behind a collapsed panel or an inactive tab; dom_query(visible_only:false) shows its state. If you can see it on screen, force:true clicks its coordinates regardless."],
     disabled: ["The control is disabled, so input would be ignored.", "Wait for whatever enables it — ui_wait_for(state:'enabled') does exactly that — or fix the state that keeps it disabled."],
     covered:  ["Something is on top of it at every point we would click.", "Usually a modal, a sticky header or a loading overlay. dialog_detect finds modals; the blocker is named below."],
     offscreen:["It stayed outside the viewport even after scrolling to it.", "Common in virtualised lists: scroll its container with ui_scroll first."],
@@ -170,6 +170,7 @@ async function waitActionable(ctx, args, opts = {}) {
       : why[1],
     {
       reason: last.why, matched: last.found, element: last.node, at: last.rect,
+      ...(last.detail ? { detail: last.detail } : {}),
       ...(last.blockedBy ? { blockedBy: last.blockedBy } : {}),
       ...(dialog ? { dialogOpen: { title: dialog.title || null, message: (dialog.message || "").slice(0, 200) || null, buttons: dialog.buttons || [] } } : {}),
       ...(last.candidates ? { candidates: last.candidates } : {}),
@@ -384,10 +385,10 @@ defineTool({
     button: { type: "string", description: "Which mouse button.", enum: ["left", "right", "middle"], default: "left" },
     click_count: { type: "number", description: "2 for a double-click.", default: 1, min: 1, max: 3 },
     modifiers: { type: "array", description: "Held while clicking: shift, ctrl, alt, meta.", items: { type: "string" } },
-    force: { type: "boolean", description: "Skip the hit-test and click the centre regardless of what is on top. A last resort — it is how you click the wrong thing.", default: false },
+    force: { type: "boolean", description: "Override every readiness gate — hidden, disabled, covered — and click the element's coordinates regardless. A last resort — it is how you click the wrong thing.", default: false },
   },
   async handler(args, ctx) {
-    const q = await waitActionable(ctx, args, { hitTest: !args.force });
+    const q = await waitActionable(ctx, args, { hitTest: !args.force, force: args.force });
     const before = await markBefore(ctx);
 
     await showPointer(ctx, q.x, q.y, q.node?.text || q.node?.tag);
@@ -404,11 +405,15 @@ defineTool({
       path: q.path,
       ...(q.found > 1 ? { matched: q.found, note: `${q.found} elements matched; used nth:${args.nth}.`, candidates: q.candidates } : {}),
       ...(q.aimedAt === "offset" ? { note: "The centre was covered, so an offset point inside the element was used." } : {}),
+      ...(q.aimedAtDescendant ? { note: `The target's own box is zero-size; aimed at its visible descendant ${q.aimedAtDescendant.tag}${q.aimedAtDescendant.id ? "#" + q.aimedAtDescendant.id : ""} instead.` } : {}),
       ...(args.force ? {
         forced: true,
+        ...(q.forcedPast?.length ? { forcedPast: q.forcedPast } : {}),
         warning: q.hit
           ? "Hit-testing was skipped and ANOTHER element is at the click point — the event went to actuallyHit, not the requested target."
-          : "Hit-testing was skipped — this may have clicked something on top of the target.",
+          : q.forcedPast?.length
+            ? `Readiness checks were overridden (${q.forcedPast.join(", ")}) — the click was dispatched at the element's coordinates regardless.`
+            : "Hit-testing was skipped — this may have clicked something on top of the target.",
       } : {}),
       ...(q.hit ? { actuallyHit: q.hit, actuallyHitPath: q.hitPath } : {}),
       ...(seq.zoom !== 1 ? { pageZoom: +seq.zoom.toFixed(3), note2: "Page zoom is not 100%; coordinates were corrected for it." } : {}),

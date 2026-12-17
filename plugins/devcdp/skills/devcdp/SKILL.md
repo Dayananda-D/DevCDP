@@ -62,3 +62,7 @@ downloads, the operating system's file-chooser dialog, and tracing.
   Two or three words is enough — `notify_user(action:'debug', detail:'the save
   handler never fires')`.
 - `session_ask_user` when a step needs a human — logging in, choosing a record.
+- **Plan where the user can see it.** For any multi-step task, keep your own
+  todo/plan tool updated as you go — DevCDP mirrors it into the panel on the page,
+  so the user sees where you are and what is left without reading the transcript.
+  A task worth three tool calls is a task worth three plan steps.

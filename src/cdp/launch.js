@@ -345,7 +345,24 @@ export async function launchChrome({ port, cfg, url = "about:blank", host = "loc
   } else if (mode !== "default") {
     profile = path.resolve(mode);
   }
-  if (profile) fs.mkdirSync(profile, { recursive: true });
+  if (profile) {
+    fs.mkdirSync(profile, { recursive: true });
+    // The save-password bubble is browser chrome: no CDP command can reach it, and
+    // the command-line flag for it has come and gone across Chrome versions. The
+    // profile preference is the documented, stable switch. Written only when the
+    // profile has no Preferences yet — a cloned everyday profile, or one the user
+    // has hand-tuned, is never clobbered.
+    try {
+      const prefFile = path.join(profile, "Default", "Preferences");
+      if (!fs.existsSync(prefFile)) {
+        fs.mkdirSync(path.dirname(prefFile), { recursive: true });
+        fs.writeFileSync(prefFile, JSON.stringify({
+          credentials_enable_service: false,
+          profile: { password_manager_enabled: false },
+        }));
+      }
+    } catch (_) {}
+  }
 
   const args = [
     `--remote-debugging-port=${port}`,
@@ -364,7 +381,15 @@ export async function launchChrome({ port, cfg, url = "about:blank", host = "loc
     // editor in front of the browser, that made automated clicking unreliable exactly
     // when it looked like it should work.
     "--disable-backgrounding-occluded-windows",
-    "--disable-features=CalculateNativeWinOcclusion",
+    // ONE merged --disable-features: Chrome keeps only the last occurrence of this
+    // switch, so a second --disable-features anywhere on the line silently cancels
+    // the first. Translate kills the "Translate this page?" bar and
+    // PasswordLeakDetection the "change your password" popup — browser chrome that
+    // no CDP command can click, so the only fix is for it never to appear.
+    "--disable-features=CalculateNativeWinOcclusion,Translate,PasswordLeakDetection",
+    // The save-password bubble, same reason. Belt (the flag, honoured on some
+    // versions) and braces (the profile preference written below, the stable switch).
+    "--disable-save-password-bubble",
     // The occlusion flags stop input dying when the window is covered; these two stop
     // everything else dying when it is covered or minimised. Chrome throttles a
     // backgrounded renderer's timers and can suspend it outright, at which point every
