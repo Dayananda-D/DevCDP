@@ -49,6 +49,12 @@ Remote debugging gives full control of the browser profile to anything that can 
 the port. The launcher uses a separate profile for this reason. Use it for the app you
 are developing, not for personal accounts.
 
+`devtools_connect(browser:'everyday')` is the exception, and only happens when you ask for
+it: you switch it on in Chrome, and Chrome asks you to allow each connection. Until
+`devtools_disconnect`, DevCDP then holds access to that whole browser, signed-in sites
+included. It lists your tabs' titles and addresses, and reads a tab's content only when it is
+attached to that tab. What it reads goes to your MCP client like everything else.
+
 ## Contact
 
 Questions and reports: https://github.com/Dayananda-D/DevCDP/issues

@@ -134,7 +134,8 @@ Other things people commonly change: `badgeCorner` for a different starting posi
 `chromeProfile: "clone"` to debug signed in — it copies your everyday profile and
 launches on the copy, so your logins carry over and nothing done in the debug
 browser flows back (Chrome 136+ refuses remote debugging on the real default
-profile, which is why `"default"` usually fails), and `preferredBrowser` to pin
+profile, which is why `"default"` usually fails; to use your real browser instead of a
+copy, ask for `browser:'everyday'`, described in the Readme), and `preferredBrowser` to pin
 `"chrome"` or `"edge"` instead of following the OS default.
 
 `devcdp_settings` shows every value and where it came from, which is the quickest
