@@ -4,6 +4,7 @@ import { defineTool, listTools } from "../core/tools.js";
 import { listPageTargets, probeVisibility, browserVersion } from "../cdp/targets.js";
 import { liveClaims, liveBrowsers, portsInUse } from "../cdp/registry.js";
 import { launchChrome, findFreePort, findRunningBrowsers, portOpen, findExtensionCapableChrome } from "../cdp/launch.js";
+import { connectEveryday, closeEveryday, findEveryday, isEveryday, isEverydayOpen, APPROVAL_TIMEOUT_MS } from "../cdp/transport.js";
 import { CODES, fail } from "../core/errors.js";
 
 /**
@@ -29,8 +30,12 @@ defineTool({
     + "Claims the tab so no other DevCDP session can drive it, marks it visibly in the browser, and reports what "
     + "was loaded before we attached. Call this once at the start of a debugging session. "
     + "ALWAYS pass session_name (your conversation title, e.g. 'Fix login bug') and goal (what the user asked you to do) "
-    + "so the activity panel shows the right context immediately — the user is watching it.",
+    + "so the activity panel shows the right context immediately — the user is watching it. "
+    + "When the user wants their own, signed-in browser, pass browser:'everyday'.",
   needsClient: false,
+  // Has to outlast a person finding and clicking the browser's permission prompt.
+  deadlineFor: (args, ctx) => args.browser === "everyday"
+    ? APPROVAL_TIMEOUT_MS + ctx.cfg.toolTimeoutMs : ctx.cfg.toolTimeoutMs,
   args: {
     host:   { type: "string",  description: "Chrome host.", default: "localhost" },
     port:   { type: "number",  description:
@@ -38,13 +43,16 @@ defineTool({
       + "and if that is dead it attaches to any debug browser already running in portRange rather than failing "
       + "(reuseExistingBrowser setting). On a machine running several debug Chromes, pass it explicitly." },
     target: { type: "string",  description:
-      "'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring.",
-      default: "visible" },
+      "'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring. "
+      + "Default 'visible' — except in the everyday browser, where it is 'new' so the user's own tabs are left alone." },
     browser: { type: "string", description:
       "'new' gives this session a browser of its own: an idle debug browser left by an earlier session is adopted "
       + "when one is running (reuseExistingBrowser setting, on by default), otherwise a separate isolated Chrome is "
-      + "launched on the next free port. Pass fresh_profile:true when it must be a pristine, newly launched browser.",
-      enum: ["existing", "new"], default: "existing" },
+      + "launched on the next free port. Pass fresh_profile:true when it must be a pristine, newly launched browser. "
+      + "'everyday' is the browser the user normally uses, with their real logins: use it only when they ask for it. "
+      + "It needs Chrome 144+ with remote debugging allowed at chrome://inspect/#remote-debugging, and the user must "
+      + "click Allow — tell them before calling. Actions there are real.",
+      enum: ["existing", "new", "everyday"], default: "existing" },
     fresh_profile: { type: "boolean", description:
       "With browser:'new': use a brand-new empty profile instead of the persistent per-port one — no carried-over "
       + "localStorage, service workers or caches from previous runs.", default: false },
@@ -66,8 +74,9 @@ defineTool({
     const host = args.host;
     // No silent 9222: an omitted port reuses this session's last one, and the reply
     // below always says which browser was actually attached.
-    let port = args.port ?? ctx.conn.port ?? ctx.cfg.port ?? 9222;
-    const portDefaulted = args.port == null && args.browser !== "new";
+    const lastPort = isEveryday(ctx.conn.port) && !isEverydayOpen(ctx.conn.port) ? null : ctx.conn.port;
+    let port = args.port ?? lastPort ?? ctx.cfg.port ?? 9222;
+    const portDefaulted = args.port == null && args.browser === "existing";
     let launched = null, adopted = null, reusedFrom = null;
 
     // A second connect displaces whatever this session already holds. That is how one
@@ -76,7 +85,13 @@ defineTool({
       ? { targetId: ctx.conn.targetId, port: ctx.conn.port || undefined }
       : null;
 
-    if (args.browser === "new") {
+    if (args.browser === "everyday") {
+      if (args.port != null || args.fresh_profile) {
+        fail(CODES.BAD_ARGS, "browser:'everyday' finds the running browser itself; port and fresh_profile do not apply.",
+          "Drop them, or use browser:'new' for a separate browser.");
+      }
+      ({ port } = await connectEveryday(ctx.cfg));
+    } else if (args.browser === "new") {
       // "A browser of this session's own" does not have to mean "a new process". A
       // debug browser left behind by an ended session is already running, costs
       // nothing to adopt, and was the reason machines accumulated one Chrome per
@@ -105,7 +120,9 @@ defineTool({
     } else if (args.fresh_profile) {
       fail(CODES.BAD_ARGS, "fresh_profile only applies with browser:'new'.",
         "An existing browser already has its profile; pass browser:'new' to launch one on a fresh profile.");
-    } else if (portDefaulted && ctx.cfg.reuseExistingBrowser && !(await portOpen(host, port))) {
+    } else if (portDefaulted && ctx.cfg.reuseExistingBrowser && !isEveryday(port)
+        && (!(await portOpen(host, port)) || (await findEveryday(ctx.cfg)).some(b => b.port === port))) {
+      // (An everyday browser on the default port counts as dead: it was not asked for.)
       // The defaulted port is dead, but another debug browser may well be running —
       // the restart-heavy workflow this serves: the editor reloads, the old Chrome
       // stays open, and failing with CHROME_UNREACHABLE while it sits there is what
@@ -126,12 +143,16 @@ defineTool({
       // with its usual hints (browser:'new', debug-chrome.bat).
     }
 
+    const everyday = isEveryday(port);
     const info = await ctx.conn.attach({
       host, port,
-      target: args.target,
+      target: args.target ?? (everyday ? "new" : "visible"),
       allowNewTab: args.allow_new_tab,
       newWindow: args.window === "new",
     });
+
+    // Moved on to another browser: give up access to the user's own.
+    if (!everyday) await closeEveryday();
 
     // Reset session and pre-populate the panel in one pass. Caller identity is
     // preserved — it comes from the MCP client and doesn't change between tabs.
@@ -163,6 +184,14 @@ defineTool({
       connected: true,
       ...info,
       attachedBrowser: { host, port: ctx.conn.port || port, ...(version?.product ? { product: version.product } : {}) },
+      ...(everyday ? {
+        everydayBrowser: {
+          realProfile: true,
+          note: "This is the user's own browser with their real accounts, so anything you submit, buy, send or delete is "
+              + "real. Stay in this tab, confirm before anything irreversible, and call devtools_disconnect when done — "
+              + "that ends the access, and the next connect asks the user again.",
+        },
+      } : {}),
       ...(portDefaulted && otherPorts.length ? {
         portNote: `No port was given, so ${ctx.conn.port || port} was used — but other DevCDP sessions hold browsers on `
                 + `port(s) ${otherPorts.join(", ")}. Pass port: explicitly if you meant one of those.`,
@@ -352,8 +381,11 @@ defineTool({
     const target = ctx.conn.targetId;
     await ctx.conn.detach({ release: true });
     const cleanup = ctx.conn.lastTeardown;
+    const wasEveryday = ctx.conn.everyday;
+    if (wasEveryday) { await closeEveryday(); ctx.conn.port = ctx.cfg.port; }
     return {
       disconnected: true,
+      ...(wasEveryday ? { everydayAccessEnded: true } : {}),
       releasedTab: target,
       inPageCleanup: cleanup
         ? { indicatorRemoved: cleanup.hostGone === true, markersRemoved: cleanup.markerGone === true, agent: cleanup.agent }
@@ -517,6 +549,10 @@ defineTool({
   },
   async handler(args, ctx) {
     let cleared = null;
+    if (args.clear_state && ctx.conn.everyday) {
+      fail(CODES.UNSUPPORTED, "clear_state is refused in the user's everyday browser: it would erase this site's real data.",
+        "Use bypass_cache:true, or reproduce in a separate browser with devtools_connect(browser:'new').");
+    }
     if (args.clear_state) {
       const origin = await ctx.conn.evalQuiet("location.origin", 2000);
       if (!origin || !/^https?:\/\//.test(String(origin))) {

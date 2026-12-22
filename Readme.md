@@ -127,6 +127,21 @@ Then launch Chrome with remote debugging (`debug-chrome.bat`, or
 `chrome --remote-debugging-port=9222 --user-data-dir=<a separate profile>`), open your
 app, and describe the bug.
 
+### Use the Chrome you are already signed in to
+
+DevCDP can also drive your normal browser, with no special launcher and no copied profile:
+
+1. In Chrome 144 or later, open `chrome://inspect/#remote-debugging` and turn on **Allow
+   remote debugging for this browser instance**. You do this once.
+2. Ask the assistant to use your own browser. It calls `devtools_connect(browser:'everyday')`.
+3. Click **Allow** when Chrome asks. One click covers the session.
+
+It works in a new tab unless you name one of yours, and `devtools_disconnect` ends the access.
+These are your real accounts, so DevCDP never falls back to a logged-out browser there,
+refuses to clear site data, and dismisses "Are you sure?" dialogs instead of accepting them.
+While access is open the assistant can reach every tab in that browser; for anything you would
+not show it, use the separate debug browser.
+
 ---
 
 ## Setup
@@ -179,6 +194,7 @@ commas are tolerated.
 | `ownerTimeoutMs` | `45000` | how long an indicator stays up without hearing from its session, before removing itself |
 | `followNewTabs` | `true` | mark and hold tabs the app opens for itself, so a popup is never an unmarked blind spot |
 | `chromeProfile` | `"isolated"` | `"clone"` debugs on a copy of your signed-in profile (logins carry over, nothing flows back), or a path. `"default"` uses the profile itself, which Chrome 136+ refuses |
+| `everydayUserDataDir` | `null` | where `browser:'everyday'` looks; set it for Chrome Beta, Brave and the like |
 | `preferredBrowser` | `"auto"` | follow the OS default browser — Edge or Chrome — or pin `"chrome"` / `"edge"` |
 | `disableWebSecurity` | `false` | leave off: it hides the CORS bugs you would be debugging |
 | `chromeFlags` | `[]` | extra Chrome flags, also baked into the generated launcher |

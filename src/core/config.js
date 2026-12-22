@@ -69,6 +69,9 @@ const DEFAULTS = {
   // debugging on it, so this usually fails; "clone" is the working replacement.
   // Any other value is treated as a profile directory path.
   chromeProfile: "isolated",
+  // Where browser:'everyday' looks for the browser you normally use. Null finds Chrome's
+  // and Edge's own default directories; set it for Chrome Beta, Brave and the like.
+  everydayUserDataDir: null,
   chromePath: null,                 // explicit chrome.exe or msedge.exe, else auto-detected
   // Which browser to launch: "auto" follows the OS default (Edge when Edge is the
   // system default browser, Chrome otherwise), "chrome" and "edge" pin one — with the
@@ -76,6 +79,16 @@ const DEFAULTS = {
   // Chromium, so every DevCDP feature works in it unchanged. chromePath overrides.
   preferredBrowser: "auto",
   chromeFlags: [],                  // extra command-line flags, appended last
+
+  // What to do when the page raises a native browser dialog — alert(), confirm(),
+  // prompt(), or the "Reload site?" unload warning. These freeze the page's JS, so
+  // something has to answer them. 'accept' (default) and 'dismiss' answer instantly;
+  // 'manual' leaves the dialog on screen for a human (or dialog_handle) to answer —
+  // most tools will stall until someone does. dialog_expect overrides this for the
+  // next dialog regardless of policy, and the unload warning is always accepted
+  // unless dialog_expect says otherwise, because dismissing it silently blocks
+  // every reload and navigation.
+  dialogPolicy: "accept",
 
   // ── in-page UI (F2) ──
   badge: true,
@@ -249,6 +262,7 @@ const ENV_MAP = {
   DEVCDP_ACTIVITY_OPACITY:    ["activityPanelOpacity", Number],
   DEVCDP_ACTIVITY_MAX_ENTRIES:["activityPanelMaxEntries", Number],
   DEVCDP_CHROME_PROFILE:      ["chromeProfile",      String],
+  DEVCDP_EVERYDAY_USER_DATA_DIR: ["everydayUserDataDir", String],
   DEVCDP_CHROME_FLAGS:        ["chromeFlags",        v => v.split(/s+/).filter(Boolean)],
   DEVCDP_EVAL_TIMEOUT_MS:     ["evalTimeoutMs",      Number],
   DEVCDP_TOOL_TIMEOUT_MS:     ["toolTimeoutMs",      Number],
@@ -375,6 +389,7 @@ export function loadConfig(overrides = {}) {
     log.info("config", "toastPosition is an alias of toastCorner — both are honoured");
   }
   if (!["session", "single"].includes(cfg.tabGroupMode)) cfg.tabGroupMode = "session";
+  if (!["accept", "dismiss", "manual"].includes(cfg.dialogPolicy)) cfg.dialogPolicy = "accept";
   if (!Array.isArray(cfg.chromeFlags)) cfg.chromeFlags = [];
 
   const clamp = (key, lo, hi, fallback) => {

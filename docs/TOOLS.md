@@ -2,7 +2,7 @@
 
 **Generated from the tool registry — do not edit by hand.** Run `npm run docs` after changing a tool.
 
-76 tools. Every one is callable by name over MCP; the arguments below are exactly what the
+78 tools. Every one is callable by name over MCP; the arguments below are exactly what the
 server validates, with the defaults it applies.
 Every tool also accepts optional coordination metadata: `agent_id`, `request_id`, and `lease_id`; these are omitted from individual schemas to keep the tool surface compact.
 
@@ -63,14 +63,14 @@ Attaching to a tab claims it, so no other DevCDP session can drive it. `sessions
 
 ### `devtools_connect`
 
-Attach to a Chrome tab over the DevTools Protocol and start observing it (console, network, DOM, debugger). Claims the tab so no other DevCDP session can drive it, marks it visibly in the browser, and reports what was loaded before we attached. Call this once at the start of a debugging session. ALWAYS pass session_name (your conversation title, e.g. 'Fix login bug') and goal (what the user asked you to do) so the activity panel shows the right context immediately — the user is watching it.
+Attach to a Chrome tab over the DevTools Protocol and start observing it (console, network, DOM, debugger). Claims the tab so no other DevCDP session can drive it, marks it visibly in the browser, and reports what was loaded before we attached. Call this once at the start of a debugging session. ALWAYS pass session_name (your conversation title, e.g. 'Fix login bug') and goal (what the user asked you to do) so the activity panel shows the right context immediately — the user is watching it. When the user wants their own, signed-in browser, pass browser:'everyday'.
 
 Arguments:
 
   - `host` · *string* · default `"localhost"` — Chrome host.
   - `port` · *number* — Chrome remote-debugging port. Omitted, it reuses this session's last port, else the port setting (9222) — and if that is dead it attaches to any debug browser already running in portRange rather than failing (reuseExistingBrowser setting). On a machine running several debug Chromes, pass it explicitly.
-  - `target` · *string* · default `"visible"` — 'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring.
-  - `browser` · *string* · default `"existing"` · one of `existing`, `new` — 'new' gives this session a browser of its own: an idle debug browser left by an earlier session is adopted when one is running (reuseExistingBrowser setting, on by default), otherwise a separate isolated Chrome is launched on the next free port. Pass fresh_profile:true when it must be a pristine, newly launched browser.
+  - `target` · *string* — 'visible' (the tab on screen) | 'url-match:<substring>' | 'index:<n>' from list_tabs | 'new' | a URL substring. Default 'visible' — except in the everyday browser, where it is 'new' so the user's own tabs are left alone.
+  - `browser` · *string* · default `"existing"` · one of `existing`, `new`, `everyday` — 'new' gives this session a browser of its own: an idle debug browser left by an earlier session is adopted when one is running (reuseExistingBrowser setting, on by default), otherwise a separate isolated Chrome is launched on the next free port. Pass fresh_profile:true when it must be a pristine, newly launched browser. 'everyday' is the browser the user normally uses, with their real logins: use it only when they ask for it. It needs Chrome 144+ with remote debugging allowed at chrome://inspect/#remote-debugging, and the user must click Allow — tell them before calling. Actions there are real.
   - `fresh_profile` · *boolean* · default `false` — With browser:'new': use a brand-new empty profile instead of the persistent per-port one — no carried-over localStorage, service workers or caches from previous runs.
   - `allow_new_tab` · *boolean* · default `true` — If every tab is already claimed by another session, open a new one instead of failing.
   - `window` · *string* · default `"current"` · one of `current`, `new` — 'new' gives this session its own browser window — the fallback when Chrome tab groups are unavailable.
@@ -284,7 +284,7 @@ Empty the network buffer so the next thing you read belongs only to the action y
 
 ## DOM
 
-If a selector finds nothing, the content is often in an iframe: `dom_list_frames` will show it and `frame:'all'` will search it. Dialog detection is structural, so it works regardless of UI framework.
+If a selector finds nothing, the content is often in an iframe: `dom_list_frames` will show it and `frame:'all'` will search it. Dialog detection is structural, so it works regardless of UI framework. Native alert/confirm/prompt dialogs are browser chrome no click can reach: decide the NEXT one's answer with `dialog_expect` before triggering it, and answer one already open with `dialog_handle`.
 
 ### `dom_query`
 
@@ -345,6 +345,29 @@ Arguments:
 
 *Read-only.*
 
+### `dialog_expect`
+
+Decide NOW how the NEXT native browser dialog — alert(), confirm(), prompt(), or the 'Reload site?' unload warning — will be answered, before you trigger it. One-shot: it applies to the first dialog that opens, then expires. Without this, dialogPolicy decides (default: accept everything).
+
+Arguments:
+
+  - `response` · *string* · **required** · one of `accept`, `dismiss` — accept presses OK/Leave; dismiss presses Cancel/Stay.
+  - `prompt_text` · *string* — The answer to type if the dialog is a prompt() and response is accept.
+  - `ttl_ms` · *number* · default `15000` — How long the expectation stays armed before it expires unused.
+
+*Changes only DevCDP state; works without an attached tab.*
+
+### `dialog_handle`
+
+Answer the native browser dialog that is open right now — the one dialogPolicy 'manual' left on screen, or any dialog found still open. Native dialogs are browser chrome: no click, selector or key press can reach them, and the page's JS is frozen until they are answered.
+
+Arguments:
+
+  - `response` · *string* · **required** · one of `accept`, `dismiss` — accept presses OK/Leave; dismiss presses Cancel/Stay.
+  - `prompt_text` · *string* — The answer to type if the open dialog is a prompt() and response is accept.
+
+*Changes only DevCDP state; works without an attached tab.*
+
 ## Driving the page
 
 Every action waits until the element is genuinely actionable — rendered, enabled, no longer moving, and not covered — then dispatches trusted input, and reports what it caused: requests fired, console errors, whether the DOM changed at all. When an action cannot proceed it names the condition that failed and what was in the way, which is the difference between a fixable report and "click failed". Start with `ui_inspect` when a selector does not match: it lists the controls actually on screen and the target to use for each. Prefer `ui_wait_for` over sleeping.
@@ -379,7 +402,7 @@ Arguments:
   - `button` · *string* · default `"left"` · one of `left`, `right`, `middle` — Which mouse button.
   - `click_count` · *number* · default `1` — 2 for a double-click.
   - `modifiers` · *array* — Held while clicking: shift, ctrl, alt, meta.
-  - `force` · *boolean* · default `false` — Skip the hit-test and click the centre regardless of what is on top. A last resort — it is how you click the wrong thing.
+  - `force` · *boolean* · default `false` — Override every readiness gate — hidden, disabled, covered — and click the element's coordinates regardless. A last resort — it is how you click the wrong thing.
 
 *Changes page or app state.*
 
@@ -862,12 +885,13 @@ Arguments:
 
 ### `session_ask_user`
 
-Ask the human to do something in the browser, and show the request in the on-page badge with a confirmation button. Returns immediately — poll session_poll_user_action for the outcome. Also relay the instruction in your reply, so it is visible whether or not they are looking at the browser window.
+Ask the human to do something in the browser, and show the request in the on-page badge with a confirmation button. The call is held open and resolves the moment they act, so you can respond immediately; past wait_ms it returns waiting:true and session_poll_user_action takes over. Also relay the instruction in your reply, so it is visible whether or not they are looking at the browser window.
 
 Arguments:
 
   - `instruction` · *string* · **required** — Exactly what the person should do, in one sentence.
   - `wait_for` · *string* · default `"confirmation"` · one of `confirmation`, `navigation`, `click`, `dialog`, `any_action` — What counts as done. 'confirmation' — the on-page button — is the only unambiguous one.
+  - `wait_ms` · *number* · default `60000` — How long to hold this call open for the user. It resolves the instant they act; 0 returns at once (then poll session_poll_user_action).
 
 *Changes only DevCDP state.*
 

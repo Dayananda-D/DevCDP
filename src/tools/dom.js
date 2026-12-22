@@ -321,6 +321,22 @@ defineTool({
     frame: { type: "string", description: "'main' (default) or 'all' to include iframes.", default: "all" },
   },
   async handler(args, ctx) {
+    // A native browser dialog is not in the DOM and freezes the page's JS, so the
+    // structural scan below could neither see it nor run while it is open. Short-
+    // circuit: it is the one thing on screen, and the one blocking everything.
+    const native = ctx.conn.openDialog;
+    if (native) {
+      return {
+        count: 1,
+        dialogs: [{
+          kind: "native-browser-dialog", title: native.type, message: native.message,
+          openedAt: native.openedAt,
+          dismissWith: "dialog_handle(response:'accept'|'dismiss') — it is browser chrome, so no click or selector can reach it.",
+        }],
+        note: "A NATIVE browser dialog is open — the page's JS is frozen until it is answered (dialog_handle, or a human). The in-page scan was skipped: a frozen page cannot answer it.",
+      };
+    }
+
     const expr = `(window.__devcdp && window.__devcdp.scanDialogs) ? JSON.stringify(window.__devcdp.scanDialogs()) : "__no_agent__"`;
     const targets = args.frame === "all" ? contextsFor(ctx, "all") : [];
     const found = [];
@@ -346,8 +362,75 @@ defineTool({
         ? { warning: "The in-page agent did not answer in one or more frames, so this result may be incomplete. Check devtools_status." }
         : {}),
       note: found.length
-        ? "Browser-level alert/confirm/prompt dialogs are auto-accepted by DevCDP and appear in session_get_activity instead."
-        : "No in-page dialog visible.",
+        ? `Native alert/confirm/prompt dialogs are handled by dialogPolicy ('${ctx.cfg.dialogPolicy}') or dialog_expect, and appear in session_get_activity.`
+        : "No dialog visible.",
+    };
+  },
+});
+
+defineTool({
+  name: "dialog_expect",
+  destructive: false, idempotent: true,
+  description:
+    "Decide NOW how the NEXT native browser dialog — alert(), confirm(), prompt(), or the 'Reload site?' unload "
+    + "warning — will be answered, before you trigger it. One-shot: it applies to the first dialog that opens, then "
+    + "expires. Without this, dialogPolicy decides (default: accept everything).",
+  needsClient: false,
+  args: {
+    response:    { type: "string", description: "accept presses OK/Leave; dismiss presses Cancel/Stay.", enum: ["accept", "dismiss"], required: true },
+    prompt_text: { type: "string", description: "The answer to type if the dialog is a prompt() and response is accept." },
+    ttl_ms:      { type: "number", description: "How long the expectation stays armed before it expires unused.", default: 15000, min: 500, max: 120000 },
+  },
+  async handler(args, ctx) {
+    ctx.conn.dialogExpectation = {
+      accept: args.response === "accept",
+      promptText: args.prompt_text,
+      until: Date.now() + args.ttl_ms,
+    };
+    return {
+      armed: true,
+      response: args.response,
+      expiresInMs: args.ttl_ms,
+      note: "One-shot: the first native dialog that opens is answered this way, then the expectation is gone. Now trigger the action.",
+    };
+  },
+});
+
+defineTool({
+  name: "dialog_handle",
+  destructive: false,
+  description:
+    "Answer the native browser dialog that is open right now — the one dialogPolicy 'manual' left on screen, or any "
+    + "dialog found still open. Native dialogs are browser chrome: no click, selector or key press can reach them, "
+    + "and the page's JS is frozen until they are answered.",
+  needsClient: false,
+  args: {
+    response:    { type: "string", description: "accept presses OK/Leave; dismiss presses Cancel/Stay.", enum: ["accept", "dismiss"], required: true },
+    prompt_text: { type: "string", description: "The answer to type if the open dialog is a prompt() and response is accept." },
+  },
+  async handler(args, ctx) {
+    const d = ctx.conn.openDialog;
+    if (!d) {
+      fail(CODES.NO_TARGET, "No native browser dialog is open.",
+        "To choose the answer to a dialog you are about to trigger, call dialog_expect first. In-page modals (drawn by "
+        + "the app) are a different thing — dialog_detect lists those with the button to click.");
+    }
+    if (!ctx.conn.client) {
+      fail(CODES.NOT_CONNECTED, "Not attached to the browser, so the dialog cannot be answered from here.",
+        "Call devtools_connect, or answer the dialog in the browser window.");
+    }
+    const accept = args.response === "accept";
+    await ctx.conn.client.Page.handleJavaScriptDialog({
+      accept,
+      ...(accept && d.type === "prompt" && args.prompt_text != null ? { promptText: String(args.prompt_text) } : {}),
+    });
+    ctx.recordActivity("browser_dialog", { dialogType: d.type, message: d.message, handled: accept ? "accepted" : "dismissed", decidedBy: "dialog_handle" });
+    return {
+      handled: true,
+      dialogType: d.type,
+      message: d.message,
+      response: args.response,
+      note: "The page's JS is running again.",
     };
   },
 });

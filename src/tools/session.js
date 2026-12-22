@@ -254,19 +254,51 @@ defineTool({
   },
 });
 
+/**
+ * Take a completed ask off the session and shape the answer, one way, for both the
+ * tool that waited for it and the tool that polls for it.
+ *
+ * Returns null while nothing has been captured.
+ */
+function consumeAsk(ctx) {
+  const ask = ctx.session.pendingAsk;
+  if (!ask || !ask.captured) return null;
+  const action = ask.captured;
+  ctx.session.pendingAsk = null;
+  ctx.recordActivity("user_acted", { action });
+  return {
+    acted: true,
+    action,
+    confirmedExplicitly: action.explicit === true,
+    ...(action.explicit
+      ? {}
+      : { caution: "Inferred from a page event rather than an explicit confirmation. It could have been caused by automation — verify the app is in the state you expect before continuing." }),
+    nextStep: "Read what changed: session_get_state, or debugger_get_capture if a breakpoint fired. Then memory_record the recovery.",
+  };
+}
+
 defineTool({
   name: "session_ask_user",
   destructive: false, openWorld: true,
   description:
     "Ask the human to do something in the browser, and show the request in the on-page badge with a confirmation "
-    + "button. Returns immediately — poll session_poll_user_action for the outcome. Also relay the instruction in your "
-    + "reply, so it is visible whether or not they are looking at the browser window.",
+    + "button. The call is held open and resolves the moment they act, so you can respond immediately; past wait_ms "
+    + "it returns waiting:true and session_poll_user_action takes over. Also relay the instruction in your reply, so "
+    + "it is visible whether or not they are looking at the browser window.",
   args: {
     instruction: { type: "string", description: "Exactly what the person should do, in one sentence.", required: true },
     wait_for:    { type: "string", description:
       "What counts as done. 'confirmation' — the on-page button — is the only unambiguous one.",
       enum: ["confirmation", "navigation", "click", "dialog", "any_action"], default: "confirmation" },
+    wait_ms:     { type: "number", description:
+      "How long to hold this call open for the user. It resolves the instant they act; 0 returns at once (then poll session_poll_user_action).",
+      default: 60000, min: 0, max: 600000 },
   },
+  // MCP cannot push a message into an AI client: if this returned immediately and the
+  // model's turn ended, the user's confirmation had no one to reach — the button looked
+  // dead. Holding the call open is the one mechanism that lets the click reach the
+  // model the moment it happens. The waiting response has to say it is not an error.
+  deadlineFor: (args, ctx) => Math.max(ctx.cfg.toolTimeoutMs || 0, (args.wait_ms ?? 60000) + 10000),
   async handler(args, ctx) {
     ctx.session.pendingAsk = {
       instruction: args.instruction,
@@ -277,13 +309,27 @@ defineTool({
     const shownInPage = await ctx.conn.askInPage(args.instruction);
     ctx.recordActivity("ask_user", { instruction: args.instruction, waitFor: args.wait_for });
 
+    const waitMs = args.wait_ms ?? 60000;
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const done = consumeAsk(ctx);
+      if (done) {
+        return { ...done, instruction: args.instruction, shownInPage,
+                 waitedMs: Math.max(0, waitMs - (deadline - Date.now())) };
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise(r => setTimeout(r, Math.min(250, Math.max(1, deadline - Date.now()))));
+    }
+
     return {
       waiting: true,
       instruction: args.instruction,
       waitFor: args.wait_for,
       shownInPage,
+      ...(waitMs > 0 ? { waitedMs: waitMs } : {}),
       ...(shownInPage
-        ? { note: "Shown in the page badge with an 'I've done it' button. Relay the instruction in your reply too, then poll session_poll_user_action." }
+        ? { note: (waitMs > 0 ? `No answer within ${waitMs}ms — not an error; the request is still on the page. ` : "")
+            + "Shown in the page badge with an 'I've done it' button. Relay the instruction in your reply too, then poll session_poll_user_action." }
         : { warning: "Could not show this in the page, so the user will only see it if you relay it in your reply." }),
     };
   },
@@ -314,29 +360,16 @@ defineTool({
       };
     }
 
-    if (!ask.captured) {
-      const waitedMs = Date.now() - new Date(ask.askedAt).getTime();
-      return {
-        acted: false, waiting: true, waitedMs,
-        instruction: ask.instruction,
-        ...(waitedMs > 120000
-          ? { hint: "Waiting over two minutes. Consider re-stating the request in your reply — the user may not have the browser in view." }
-          : {}),
-      };
-    }
+    const done = consumeAsk(ctx);
+    if (done) return done;
 
-    const action = ask.captured;
-    ctx.session.pendingAsk = null;
-    ctx.recordActivity("user_acted", { action });
-
+    const waitedMs = Date.now() - new Date(ask.askedAt).getTime();
     return {
-      acted: true,
-      action,
-      confirmedExplicitly: action.explicit === true,
-      ...(action.explicit
-        ? {}
-        : { caution: "Inferred from a page event rather than an explicit confirmation. It could have been caused by automation — verify the app is in the state you expect before continuing." }),
-      nextStep: "Read what changed: session_get_state, or debugger_get_capture if a breakpoint fired. Then memory_record the recovery.",
+      acted: false, waiting: true, waitedMs,
+      instruction: ask.instruction,
+      ...(waitedMs > 120000
+        ? { hint: "Waiting over two minutes. Consider re-stating the request in your reply — the user may not have the browser in view." }
+        : {}),
     };
   },
 });
@@ -366,7 +399,7 @@ defineTool({
       count: items.length,
       matched,
       userHasControl: ctx.session.userHasControl === true,
-      valuesBeingCaptured: !!(ctx.session.pendingAsk || ctx.session.userHasControl || ctx.cfg.captureInputValues),
+      valuesBeingCaptured: !!((ctx.session.pendingAsk && !ctx.session.pendingAsk.captured) || ctx.session.userHasControl || ctx.cfg.captureInputValues),
       actions: items,
       ...(stats.dropped ? { evicted: stats.dropped } : {}),
       ...(!items.length && args.cursor === 0
@@ -425,12 +458,13 @@ defineTool({
       steps: s.steps,
       summary: stepSummary(s.steps),
       pendingUserAction: s.pendingAsk
-        ? { instruction: s.pendingAsk.instruction, waitFor: s.pendingAsk.waitFor, askedAt: s.pendingAsk.askedAt }
+        ? { instruction: s.pendingAsk.instruction, waitFor: s.pendingAsk.waitFor, askedAt: s.pendingAsk.askedAt,
+            ...(s.pendingAsk.captured ? { answered: true, note: "Already answered — collect it with session_poll_user_action." } : {}) }
         : null,
       collaboration: {
         userHasControl: s.userHasControl === true,
         userActionsRecorded: ctx.userActions.items.length,
-        valuesBeingCaptured: !!(s.pendingAsk || s.userHasControl || ctx.cfg.captureInputValues),
+        valuesBeingCaptured: !!((s.pendingAsk && !s.pendingAsk.captured) || s.userHasControl || ctx.cfg.captureInputValues),
         howTheUserTakesOver: "Ctrl+Shift+D in the debug tab, or just act — everything is recorded either way.",
       },
     };
